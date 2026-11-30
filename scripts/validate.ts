@@ -1,3 +1,4 @@
+import { REPORTING_MONTH_COUNT } from '../src/analytics/reporting-months';
 import 'dotenv/config';
 import { PrismaClient, MaintenanceStatus } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -229,8 +230,8 @@ async function main(): Promise<void> {
     );
     report(
       'maintenance_monthly_trend',
-      monthlyTrendCount === 6,
-      `expected=6, DuckDB=${monthlyTrendCount}`,
+      monthlyTrendCount === REPORTING_MONTH_COUNT,
+      `expected=${REPORTING_MONTH_COUNT}, DuckDB=${monthlyTrendCount}`,
     );
     report(
       'maintenance_alerts',

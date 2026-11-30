@@ -1,3 +1,4 @@
+import { manilaMonthKey, reportingMonths } from './reporting-months';
 import {
   Injectable,
   Logger,
@@ -194,23 +195,6 @@ function analyticsStatus(
   _generatedAt: Date,
 ): MaintenanceStatus {
   return status;
-}
-
-function utcMonthKey(date: Date): string {
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-function lastSixMonthKeys(generatedAt: Date): string[] {
-  return Array.from({ length: 6 }, (_, index) => {
-    const month = new Date(
-      Date.UTC(
-        generatedAt.getUTCFullYear(),
-        generatedAt.getUTCMonth() - (5 - index),
-        1,
-      ),
-    );
-    return utcMonthKey(month);
-  });
 }
 
 @Injectable()
@@ -811,12 +795,12 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           },
         );
 
-        const monthlyTrends: MaintenanceMonthlyTrendRow[] = lastSixMonthKeys(
+        const monthlyTrends: MaintenanceMonthlyTrendRow[] = reportingMonths(
           generatedAt,
         ).map((monthKey) => {
           const matching = schedules.filter(
             (schedule) =>
-              utcMonthKey(schedule.startReferenceDate ?? schedule.createdAt) ===
+              manilaMonthKey(schedule.startReferenceDate ?? schedule.createdAt) ===
               monthKey,
           );
           return {

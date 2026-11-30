@@ -1,3 +1,4 @@
+import { REPORTING_MONTH_COUNT } from '../src/analytics/reporting-months';
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -178,8 +179,8 @@ async function main(): Promise<void> {
     );
     printResult(
       'DuckDB monthly trends',
-      monthlyTrends === 6,
-      `expected=6, DuckDB=${monthlyTrends}`,
+      monthlyTrends === REPORTING_MONTH_COUNT,
+      `expected=${REPORTING_MONTH_COUNT}, DuckDB=${monthlyTrends}`,
     );
     printResult(
       'DuckDB analytics snapshot',
