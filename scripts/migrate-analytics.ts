@@ -1,181 +1,186 @@
-import path from 'node:path';
-import { mkdir } from 'node:fs/promises';
-import { DuckDBInstance } from '@duckdb/node-api';
+import { demoFleet } from "./demo-analytics-fleet";
+import {
+  reportingMonths,
+  manilaMonthKey,
+} from "../src/analytics/reporting-months";
+import {
+  openDataMart,
+  initializeDataMart,
+  replaceVehicleSummary,
+  replaceMaintenanceScheduleSummary,
+  replacePreparedAnalytics,
+  type MaintenanceScheduleSummaryRow,
+  type VehicleMaintenanceKpiRow,
+} from "../src/analytics/duckdb";
 
 async function main() {
-  const databasePath = path.resolve(process.cwd(), 'database', 'vmms_datamart.duckdb');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-
-  const instance = await DuckDBInstance.create(databasePath);
-  const connection = await instance.connect();
-
+  const db = await openDataMart();
   try {
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS analytics_snapshot (
-        snapshotKey VARCHAR,
-        generatedAt TIMESTAMP,
-        sourceMaxUpdatedAt TIMESTAMP,
-        totalVehicles INTEGER,
-        availableVehicles INTEGER,
-        underMaintenanceVehicles INTEGER,
-        underRepairVehicles INTEGER,
-        totalSchedules INTEGER,
-        pendingSchedules INTEGER,
-        dueSchedules INTEGER,
-        inProgressSchedules INTEGER,
-        completedSchedules INTEGER,
-        overdueSchedules INTEGER,
-        cancelledSchedules INTEGER,
-        dueWithin7Days INTEGER,
-        activeMaintenanceVehicles INTEGER,
-        averageOdometer DOUBLE,
-        totalMaintenanceCost DOUBLE,
-        completionRate DOUBLE,
-        fleetPerformance DOUBLE
-      );
-    `);
-
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS maintenance_status_summary (
-        status VARCHAR,
-        scheduleCount INTEGER,
-        percentage DOUBLE
-      );
-    `);
-
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS maintenance_monthly_trend (
-        monthKey VARCHAR,
-        scheduledCount INTEGER,
-        completedCount INTEGER,
-        activeCount INTEGER,
-        overdueCount INTEGER,
-        maintenanceCost DOUBLE
-      );
-    `);
-
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS vehicle_maintenance_kpi (
-        vehicleId VARCHAR,
-        plateNumber VARCHAR,
-        vehicleModel VARCHAR,
-        vehicleStatus VARCHAR,
-        currentOdometer DOUBLE,
-        totalSchedules INTEGER,
-        activeSchedules INTEGER,
-        completedSchedules INTEGER,
-        overdueSchedules INTEGER,
-        dueWithin7Days INTEGER,
-        maintenanceCost DOUBLE,
-        completionRate DOUBLE,
-        latestMaintenanceDate TIMESTAMP,
-        nextDueDate TIMESTAMP,
-        riskLevel VARCHAR
-      );
-    `);
-
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS maintenance_alerts (
-        alertId VARCHAR,
-        scheduleId VARCHAR,
-        vehiclePlate VARCHAR,
-        severity VARCHAR,
-        alertType VARCHAR,
-        maintenanceTitle VARCHAR,
-        message VARCHAR,
-        recommendedAction VARCHAR,
-        dueDate TIMESTAMP,
-        generatedAt TIMESTAMP
-      );
-    `);
-
-    await connection.runAndReadAll(`
-      CREATE TABLE IF NOT EXISTS maintenance_schedule_summary (
-        scheduleId VARCHAR,
-        vehiclePlate VARCHAR,
-        maintenanceTitle VARCHAR,
-        triggerType VARCHAR,
-        intervalType VARCHAR,
-        assignedMechanic VARCHAR,
-        scheduleStatus VARCHAR,
-        odometerReading DOUBLE,
-        nextDueDate TIMESTAMP
-      );
-    `);
-
-    const snapshotCount = await connection.runAndReadAll(`SELECT COUNT(*) AS rowCount FROM analytics_snapshot;`);
-    const rowCount = snapshotCount.getRowObjectsJS()[0]?.rowCount ?? 0;
-
-    if (rowCount === 0) {
-      await connection.runAndReadAll(`
-        INSERT INTO analytics_snapshot (
-          snapshotKey, generatedAt, sourceMaxUpdatedAt, totalVehicles,
-          availableVehicles, underMaintenanceVehicles, underRepairVehicles,
-          totalSchedules, pendingSchedules, dueSchedules, inProgressSchedules,
-          completedSchedules, overdueSchedules, cancelledSchedules,
-          dueWithin7Days, activeMaintenanceVehicles, averageOdometer,
-          totalMaintenanceCost, completionRate, fleetPerformance
-        ) VALUES (
-          'current', TIMESTAMP '2026-07-29 10:00:00', TIMESTAMP '2026-07-29 09:45:00',
-          12, 5, 2, 1, 18, 4, 3, 2, 7, 1, 1, 3, 4, 24500.5, 185000.0, 72.4, 0.84
-        );
-      `);
-
-      await connection.runAndReadAll(`
-        INSERT INTO maintenance_status_summary (status, scheduleCount, percentage) VALUES
-          ('PENDING', 4, 22.2),
-          ('DUE', 3, 16.7),
-          ('IN_PROGRESS', 2, 11.1),
-          ('COMPLETED', 7, 38.9),
-          ('OVERDUE', 1, 5.6),
-          ('CANCELLED', 1, 5.6);
-      `);
-
-      await connection.runAndReadAll(`
-        INSERT INTO maintenance_monthly_trend (
-          monthKey, scheduledCount, completedCount, activeCount, overdueCount, maintenanceCost
-        ) VALUES
-          ('2026-06', 6, 4, 2, 1, 55000),
-          ('2026-07', 8, 6, 3, 1, 72000);
-      `);
-
-      await connection.runAndReadAll(`
-        INSERT INTO vehicle_maintenance_kpi (
-          vehicleId, plateNumber, vehicleModel, vehicleStatus, currentOdometer,
-          totalSchedules, activeSchedules, completedSchedules, overdueSchedules,
-          dueWithin7Days, maintenanceCost, completionRate, latestMaintenanceDate,
-          nextDueDate, riskLevel
-        ) VALUES
-          ('veh-001', 'ABC 1234', 'Isuzu FVZ', 'AVAILABLE', 126500, 5, 2, 3, 0, 1, 18000, 60, TIMESTAMP '2026-07-18 08:00:00', TIMESTAMP '2026-08-01 09:00:00', 'MEDIUM'),
-          ('veh-002', 'XYZ 5678', 'Hino 300', 'UNDER_MAINTENANCE', 89420, 3, 3, 0, 1, 2, 26500, 40, TIMESTAMP '2026-07-20 11:30:00', TIMESTAMP '2026-07-30 14:00:00', 'HIGH');
-      `);
-
-      await connection.runAndReadAll(`
-        INSERT INTO maintenance_alerts (
-          alertId, scheduleId, vehiclePlate, severity, alertType, maintenanceTitle,
-          message, recommendedAction, dueDate, generatedAt
-        ) VALUES
-          ('ALERT-001', 'sched-001', 'ABC 1234', 'HIGH', 'OVERDUE', 'Brake inspection', 'Brake inspection is overdue.', 'Assign a mechanic immediately.', TIMESTAMP '2026-07-29 08:00:00', TIMESTAMP '2026-07-29 07:45:00'),
-          ('ALERT-002', 'sched-002', 'XYZ 5678', 'MEDIUM', 'UPCOMING', 'Oil change', 'Oil change is due soon.', 'Schedule the service window.', TIMESTAMP '2026-07-31 09:00:00', TIMESTAMP '2026-07-29 07:50:00');
-      `);
-
-      await connection.runAndReadAll(`
-        INSERT INTO maintenance_schedule_summary (
-          scheduleId, vehiclePlate, maintenanceTitle, triggerType, intervalType,
-          assignedMechanic, scheduleStatus, odometerReading, nextDueDate
-        ) VALUES
-          ('sched-001', 'ABC 1234', 'Brake inspection', 'ODOMETER', 'MONTHLY', 'John', 'OVERDUE', 126500, TIMESTAMP '2026-07-29 08:00:00'),
-          ('sched-002', 'XYZ 5678', 'Oil change', 'TIME', 'MONTHLY', 'Maria', 'DUE', 89420, TIMESTAMP '2026-07-31 09:00:00');
-      `);
+    await db.run("BEGIN");
+    await initializeDataMart(db);
+    const snapshots = (
+      await db.runAndReadAll(
+        "SELECT sourceRevision, CAST(generatedAt AS VARCHAR) AS generatedAt, totalVehicles FROM analytics_snapshot",
+      )
+    ).getRowObjectsJS();
+    // Refresh our own offline data or its original July 2026 placeholder.
+    if (
+      snapshots.some(
+        (row) =>
+          !String(row.sourceRevision).startsWith("offline-demo:") &&
+          !(
+            row.sourceRevision == null &&
+            Number(row.totalVehicles) === 12 &&
+            String(row.generatedAt).startsWith("2026-07-29")
+          ),
+      )
+    ) {
+      await db.run("ROLLBACK");
+      console.log("Existing synchronized analytics retained.");
+      return;
     }
-
-    console.log('Analytics migration completed.');
+    const now = new Date();
+    const months = reportingMonths(now);
+    const schedules: MaintenanceScheduleSummaryRow[] = [];
+    const kpis: VehicleMaintenanceKpiRow[] = [];
+    const titles = [
+      "Oil Change",
+      "Brake Inspection",
+      "Tire Rotation",
+      "General Inspection",
+    ];
+    for (const [
+      index,
+      [
+        vehicleId,
+        plateNumber,
+        vehicleModel,
+        vehicleStatus,
+        start,
+        currentOdometer,
+      ],
+    ] of demoFleet.entries()) {
+      const active = Number(vehicleStatus === "UNDER_MAINTENANCE");
+      let latest = now;
+      for (let quarter = 0; quarter < 4 + active; quarter++) {
+        const completed = quarter < 4;
+        const month =
+          months[completed ? quarter * 3 + (index % 3) : months.length - 1];
+        latest = completed ? new Date(month + "-01T00:00:00+08:00") : now;
+        schedules.push({
+          scheduleId: vehicleId + ":" + quarter,
+          vehiclePlate: plateNumber,
+          maintenanceTitle: titles[quarter % 4],
+          triggerType: "MANUAL",
+          intervalType: null,
+          assignedMechanic: ["Pedro Santos", "Isabel Reyes", "Carl Santos"][
+            index % 3
+          ],
+          scheduleStatus: completed ? "COMPLETED" : "IN_PROGRESS",
+          odometerReading: completed
+            ? Math.round(
+                start +
+                  ((currentOdometer - start) * (quarter * 3 + (index % 3))) /
+                    12,
+              )
+            : currentOdometer,
+          nextDueDate: null,
+          createdAt: latest,
+          partsCost: 0,
+          laborCost: completed ? 500 : 0,
+          totalCost: completed ? 500 : 0,
+        });
+      }
+      kpis.push({
+        vehicleId,
+        plateNumber,
+        vehicleModel,
+        vehicleStatus,
+        currentOdometer,
+        totalSchedules: 4 + active,
+        activeSchedules: active,
+        completedSchedules: 4,
+        overdueSchedules: 0,
+        dueWithin7Days: 0,
+        maintenanceCost: 2000,
+        completionRate: 400 / (4 + active),
+        latestMaintenanceDate: latest,
+        nextDueDate: null,
+        riskLevel: active ? "MEDIUM" : "LOW",
+      });
+    }
+    const active = kpis.filter((k) => k.activeSchedules).length;
+    const completed = schedules.length - active;
+    await replaceVehicleSummary(
+      db,
+      kpis.map((k) => ({ ...k, totalMaintenanceSchedules: k.totalSchedules })),
+    );
+    await replaceMaintenanceScheduleSummary(db, schedules);
+    await replacePreparedAnalytics(db, {
+      vehicleKpis: kpis,
+      alerts: [],
+      monthlyTrends: months.map((monthKey) => {
+        const rows = schedules.filter(
+          (s) => manilaMonthKey(s.createdAt) === monthKey,
+        );
+        const completedCount = rows.filter(
+          (s) => s.scheduleStatus === "COMPLETED",
+        ).length;
+        return {
+          monthKey,
+          scheduledCount: rows.length,
+          completedCount,
+          activeCount: rows.length - completedCount,
+          overdueCount: 0,
+          maintenanceCost: completedCount * 500,
+        };
+      }),
+      statusSummary: ["COMPLETED", "IN_PROGRESS"].map((status) => {
+        const scheduleCount = status === "COMPLETED" ? completed : active;
+        return {
+          status,
+          scheduleCount,
+          percentage: (100 * scheduleCount) / schedules.length,
+        };
+      }),
+      snapshot: {
+        snapshotKey: "current",
+        sourceRevision: "offline-demo:" + months[11],
+        generatedAt: now,
+        sourceMaxUpdatedAt: now,
+        totalVehicles: kpis.length,
+        availableVehicles: kpis.length - active,
+        underMaintenanceVehicles: active,
+        underRepairVehicles: 0,
+        totalSchedules: schedules.length,
+        pendingSchedules: 0,
+        dueSchedules: 0,
+        inProgressSchedules: active,
+        completedSchedules: completed,
+        overdueSchedules: 0,
+        cancelledSchedules: 0,
+        dueWithin7Days: 0,
+        activeMaintenanceVehicles: active,
+        averageOdometer:
+          kpis.reduce((sum, k) => sum + k.currentOdometer, 0) / kpis.length,
+        totalMaintenanceCost: completed * 500,
+        completionRate: (100 * completed) / schedules.length,
+        fleetPerformance: (100 * (kpis.length - active)) / kpis.length,
+      },
+    });
+    await db.run("COMMIT");
+    console.log(
+      "Offline demo refreshed:",
+      kpis.length,
+      "trucks and",
+      months.length,
+      "monthly trends.",
+    );
   } finally {
-    connection.closeSync();
+    db.closeSync();
   }
 }
-
 main().catch((error) => {
-  console.error('Migration failed:', error);
-  process.exit(1);
+  console.error(error);
+  process.exitCode = 1;
 });
