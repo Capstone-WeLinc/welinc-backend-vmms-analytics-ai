@@ -58,6 +58,7 @@ for (const name of ['getWorkOrderById', 'getWorkOrderRecommendations', 'getSched
     { provide: SyncService, useValue: {
       checkDatabase: async () => true,
       getDataHealth: async () => ({ state: 'current' }),
+      searchMaintenanceSchedules: () => { businessCalls++; return { status: 'ok' }; },
       syncNow: () => { businessCalls++; return { synced: true }; },
     } },
   ],
