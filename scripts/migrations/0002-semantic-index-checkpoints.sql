@@ -1,0 +1,4 @@
+ALTER TABLE public.maintenance_embeddings
+  ADD COLUMN IF NOT EXISTS "model" VARCHAR(100) NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS "content_hash" VARCHAR(64) NOT NULL DEFAULT '';
+

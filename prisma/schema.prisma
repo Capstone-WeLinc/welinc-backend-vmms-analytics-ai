@@ -96,6 +96,8 @@ model MaintenanceEmbeddings {
   sourceType  String   @db.VarChar(32)
   content     String   @db.Text
   embedding   Bytes
+  model       String   @db.VarChar(100)
+  contentHash String   @map("content_hash") @db.VarChar(64)
   createdAt   DateTime @default(now()) @map("created_at")
 
   @@map("maintenance_embeddings")

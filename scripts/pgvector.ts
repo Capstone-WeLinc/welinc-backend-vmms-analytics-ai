@@ -1,22 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+import {
+  embeddingContentHash,
+  embeddingModel,
+  generateEmbeddings,
+  vectorLiteral,
+  type EmbeddingTask,
+} from '../src/analytics/gemini-embeddings';
 
-export const EMBEDDING_DIMENSIONS = 1536;
+export { EMBEDDING_DIMENSIONS, embeddingContentHash, embeddingModel, generateEmbeddings, vectorLiteral } from '../src/analytics/gemini-embeddings';
+export type { EmbeddingTask } from '../src/analytics/gemini-embeddings';
+
 export const SOURCE_TYPES = {
   schedule: 'MAINTENANCE_SCHEDULE',
   template: 'CHECKLIST_TEMPLATE',
 } as const;
-
 export interface EmbeddingSource {
   scheduleId: string | null;
   templateId: string | null;
   sourceType: (typeof SOURCE_TYPES)[keyof typeof SOURCE_TYPES];
   content: string;
-}
-
-interface GeminiEmbeddingsResponse {
-  embeddings?: Array<{ values?: number[] }>;
-  error?: { code?: number; message?: string; status?: string };
 }
 
 export async function enablePgvector(prisma: PrismaClient): Promise<{ hasVectorExtension: boolean }> {
@@ -25,87 +28,6 @@ export async function enablePgvector(prisma: PrismaClient): Promise<{ hasVectorE
   `;
 
   return { hasVectorExtension: result[0]?.present === true };
-}
-
-export async function generateEmbeddings(
-  inputs: readonly string[],
-): Promise<number[][]> {
-  if (inputs.length === 0) return [];
-
-  const apiKey = process.env['GEMINI_API_KEY']?.trim();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is required to generate embeddings.');
-  }
-
-  const apiBaseUrl = (
-    process.env['GEMINI_API_URL']?.trim() ||
-    'https://generativelanguage.googleapis.com/v1beta'
-  ).replace(/\/+$/, '');
-  const model = (
-    process.env['EMBEDDING_MODEL']?.trim() || 'gemini-embedding-001'
-  ).replace(/^models\//, '');
-  const endpoint = `${apiBaseUrl}/models/${encodeURIComponent(model)}:batchEmbedContents`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'x-goog-api-key': apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      requests: inputs.map((input) => ({
-        model: `models/${model}`,
-        content: { parts: [{ text: input }] },
-        taskType: 'RETRIEVAL_DOCUMENT',
-        outputDimensionality: EMBEDDING_DIMENSIONS,
-      })),
-    }),
-    signal: AbortSignal.timeout(120_000),
-  });
-
-  const responseBody = await response.text();
-  let payload: GeminiEmbeddingsResponse;
-  try {
-    payload = JSON.parse(responseBody) as GeminiEmbeddingsResponse;
-  } catch {
-    throw new Error(
-      `Gemini Embeddings API returned a non-JSON response (${response.status}).`,
-    );
-  }
-  if (!response.ok) {
-    throw new Error(
-      `Gemini Embeddings API returned ${response.status}: ${payload.error?.message ?? response.statusText}`,
-    );
-  }
-
-  const embeddings = (payload.embeddings ?? []).map(
-    (embedding) => embedding.values ?? [],
-  );
-  if (embeddings.length !== inputs.length) {
-    throw new Error(
-      `Gemini Embeddings API returned ${embeddings.length} vectors for ${inputs.length} inputs.`,
-    );
-  }
-  return embeddings.map((embedding, index) => {
-    if (
-      embedding.length !== EMBEDDING_DIMENSIONS ||
-      embedding.some((value) => !Number.isFinite(value))
-    ) {
-      throw new Error(
-        `Embedding ${index} is not a valid ${EMBEDDING_DIMENSIONS}-dimension vector.`,
-      );
-    }
-    const magnitude = Math.sqrt(
-      embedding.reduce((sum, value) => sum + value * value, 0),
-    );
-    if (!Number.isFinite(magnitude) || magnitude === 0) {
-      throw new Error(`Embedding ${index} has an invalid zero magnitude.`);
-    }
-    return embedding.map((value) => value / magnitude);
-  });
-}
-
-function vectorLiteral(embedding: readonly number[], hasVectorExtension: boolean): string {
-  return hasVectorExtension ? `[${embedding.join(',')}]` : JSON.stringify(embedding);
 }
 
 export async function replaceEmbeddings(
@@ -131,6 +53,7 @@ export async function replaceEmbeddings(
   }
 
   const castType = hasVectorExtension ? '::vector' : '::jsonb';
+  const model = embeddingModel();
 
   await prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe('DELETE FROM "maintenance_embeddings"');
@@ -148,11 +71,13 @@ export async function replaceEmbeddings(
           source.sourceType,
           source.content,
           vectorLiteral(embeddingBatch[index], hasVectorExtension),
+          model,
+          embeddingContentHash(source.content),
         );
-        return `($${offset + 1}::uuid, $${offset + 2}::uuid, $${offset + 3}::uuid, $${offset + 4}, $${offset + 5}, $${offset + 6}${castType})`;
+        return `($${offset + 1}::uuid, $${offset + 2}::uuid, $${offset + 3}::uuid, $${offset + 4}, $${offset + 5}, $${offset + 6}${castType}, $${offset + 7}, $${offset + 8})`;
       });
       await tx.$executeRawUnsafe(
-        `INSERT INTO "maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding") VALUES ${rows.join(', ')}`,
+        `INSERT INTO "maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash") VALUES ${rows.join(', ')}`,
         ...values,
       );
     }
