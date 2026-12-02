@@ -1,6 +1,6 @@
 import { manilaMonthKey, reportingMonths } from '../src/analytics/reporting-months';
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MaintenanceStatus, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -172,17 +172,21 @@ function analyticsStatus(
   return status;
 }
 
-async function applyInfrastructureMigration(): Promise<void> {
+async function applyInfrastructureMigrations(): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('CREATE TABLE IF NOT EXISTS public.vmms_analytics_schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(1742761042)');
-    const migrationId = '0001-hosting-infrastructure';
-    const applied = await client.query('SELECT 1 FROM public.vmms_analytics_schema_migrations WHERE id = $1', [migrationId]);
-    if (applied.rowCount === 0) {
-      const sql = await readFile(join(__dirname, 'migrations', `${migrationId}.sql`), 'utf8');
-      await client.query(sql);
+    const migrationsDirectory = join(__dirname, 'migrations');
+    const migrations = (await readdir(migrationsDirectory))
+      .filter((file) => /^\d{4}-.*\.sql$/.test(file))
+      .sort();
+    for (const file of migrations) {
+      const migrationId = file.replace(/\.sql$/, '');
+      const applied = await client.query('SELECT 1 FROM public.vmms_analytics_schema_migrations WHERE id = $1', [migrationId]);
+      if (applied.rowCount !== 0) continue;
+      await client.query(await readFile(join(migrationsDirectory, file), 'utf8'));
       await client.query('INSERT INTO public.vmms_analytics_schema_migrations (id) VALUES ($1)', [migrationId]);
     }
     await client.query('COMMIT');
@@ -195,7 +199,7 @@ async function applyInfrastructureMigration(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await applyInfrastructureMigration();
+  await applyInfrastructureMigrations();
   const analyticsOnly = process.argv.includes('--analytics-only');
   const duckdb = await openDataMart();
   try {
@@ -586,7 +590,7 @@ async function main(): Promise<void> {
 
     console.log('Enabling pgvector / embeddings table...');
     const { hasVectorExtension } = await enablePgvector(prisma);
-    const pgvectorEnabled = true;
+    const pgvectorEnabled = hasVectorExtension;
     if (hasVectorExtension) {
       console.log('Done (native pgvector enabled).');
     } else {

@@ -164,14 +164,27 @@ export class AnalyticsService implements OnModuleDestroy {
     });
   }
 
-  async searchMaintenanceSchedules(query: string | undefined, limit = '6') {
+  async searchMaintenanceSchedules(
+    query: string | undefined,
+    limit = '6',
+    semanticScheduleIds?: string[],
+    searchMode = 'keyword_fallback',
+  ) {
     return this.withDataMart(async (connection) => {
       const snapshot = await this.getSnapshot(connection);
       const normalizedQuery = String(query ?? '').trim().toLowerCase();
       const max = Math.min(Math.max(Number(limit) || 6, 1), 50);
-      const whereClause = normalizedQuery
+      const orderedSemanticIds = semanticScheduleIds
+        ?.filter((id) => /^[0-9a-f-]{36}$/i.test(id))
+        .slice(0, max);
+      const whereClause = orderedSemanticIds?.length
+        ? `WHERE scheduleId IN (${orderedSemanticIds.map((id) => `'${id}'`).join(', ')})`
+        : normalizedQuery
         ? `WHERE LOWER(vehiclePlate) LIKE '%${normalizedQuery.replace(/'/g, "''")}%' OR LOWER(maintenanceTitle) LIKE '%${normalizedQuery.replace(/'/g, "''")}%' OR LOWER(assignedMechanic) LIKE '%${normalizedQuery.replace(/'/g, "''")}%'`
         : '';
+      const orderClause = orderedSemanticIds?.length
+        ? `ORDER BY CASE scheduleId ${orderedSemanticIds.map((id, index) => `WHEN '${id}' THEN ${index}`).join(' ')} ELSE ${orderedSemanticIds.length} END`
+        : 'ORDER BY nextDueDate NULLS LAST, maintenanceTitle';
       const schedules = await this.query(
         connection,
         `SELECT scheduleId, vehiclePlate, maintenanceTitle, triggerType,
@@ -179,10 +192,14 @@ export class AnalyticsService implements OnModuleDestroy {
                 odometerReading, CAST(nextDueDate AS VARCHAR) AS nextDueDate
          FROM maintenance_schedule_summary
          ${whereClause}
-         ORDER BY nextDueDate NULLS LAST, maintenanceTitle
+         ${orderClause}
          LIMIT ${max}`,
       );
-      return { dataSource: this.dataSourceMetadata(snapshot), schedules };
+      return {
+        dataSource: this.dataSourceMetadata(snapshot),
+        schedules,
+        searchMode: orderedSemanticIds?.length ? 'semantic' : searchMode,
+      };
     });
   }
 

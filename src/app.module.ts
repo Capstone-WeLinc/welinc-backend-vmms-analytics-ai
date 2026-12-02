@@ -8,6 +8,7 @@ import { MaintenanceSchedulesController } from './analytics/maintenance-schedule
 import { GeminiAiService } from './analytics/gemini-ai.service';
 import { VehicleKpiService } from './analytics/vehicle-kpi.service';
 import { WorkOrderAnalyticsService } from './analytics/work-order-analytics.service';
+import { SemanticIndexService } from './analytics/semantic-index.service';
 import { AnalyticsAccessModule } from './auth/analytics-access.module';
 import { validateEnv } from './config/env';
 
@@ -21,6 +22,7 @@ import { validateEnv } from './config/env';
     WorkOrderAnalyticsService,
     AnalyticsService,
     SyncService,
+    SemanticIndexService,
   ],
 })
 export class AppModule {}

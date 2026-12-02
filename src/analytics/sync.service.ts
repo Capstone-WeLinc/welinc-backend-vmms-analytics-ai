@@ -25,6 +25,11 @@ import {
 } from './duckdb';
 import { AnalyticsService } from './analytics.service';
 import { DuckDbDataMartService } from './duckdb-datamart.service';
+import { SemanticIndexService } from './semantic-index.service';
+import { embeddingModel } from './gemini-embeddings';
+
+const SEMANTIC_CATCHUP_BATCH_SIZE = 50;
+const SEMANTIC_CATCHUP_BATCHES_PER_RUN = 4;
 
 function dbPoolLimit(): number {
   const value = Number(process.env['DB_POOL_MAX']);
@@ -64,6 +69,7 @@ export interface AnalyticsDataHealthResponse {
   };
   semanticIndex: {
     state: 'verified' | 'empty' | 'incomplete' | 'unavailable';
+    searchMode: 'semantic' | 'keyword_fallback';
     eligibleRecords: number | null;
     indexedRecords: number | null;
     coveragePercentage: number | null;
@@ -205,11 +211,13 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
   private listenClient: pg.Client | null = null;
   private intervalTimer: NodeJS.Timeout | null = null;
   private debounceTimer: NodeJS.Timeout | null = null;
+  private embeddingTimer: NodeJS.Timeout | null = null;
   private isSyncing = false;
 
   constructor(
     private readonly analyticsService: AnalyticsService,
     private readonly dataMartService: DuckDbDataMartService,
+    private readonly semanticIndexService: SemanticIndexService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -221,6 +229,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
 
     this.pool = new pg.Pool({ connectionString, max: Math.max(1, dbPoolLimit() - 1), connectionTimeoutMillis: 2000, query_timeout: 2000 });
     this.prisma = new PrismaClient({ adapter: new PrismaPg(this.pool) });
+    this.semanticIndexService.setPrismaClient(this.prisma);
 
 
     const syncOnStartup = process.env['SYNC_ON_STARTUP'] !== 'false';
@@ -247,11 +256,17 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
 
     // Setup PostgreSQL LISTEN/NOTIFY for real-time updates
     if (dbPoolLimit() > 1) this.setupListenNotify(connectionString);
+
+    const catchupSeconds = Number(process.env['EMBEDDING_CATCHUP_INTERVAL_SECONDS'] ?? 600);
+    const embeddingIntervalMs = (Number.isFinite(catchupSeconds) && catchupSeconds > 0 ? catchupSeconds : 600) * 1000;
+    void this.runSemanticIndexCatchup();
+    this.embeddingTimer = setInterval(() => void this.runSemanticIndexCatchup(), embeddingIntervalMs);
   }
 
   async onModuleDestroy(): Promise<void> {
     if (this.intervalTimer) clearInterval(this.intervalTimer);
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    if (this.embeddingTimer) clearInterval(this.embeddingTimer);
 
     if (this.listenClient) {
       try {
@@ -338,6 +353,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       },
       semanticIndex: AnalyticsDataHealthResponse['semanticIndex'] = {
         state: 'unavailable',
+        searchMode: 'keyword_fallback',
         eligibleRecords: null,
         indexedRecords: null,
         coveragePercentage: null,
@@ -523,7 +539,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
     AnalyticsDataHealthResponse['semanticIndex']
   > {
     try {
-      const [schedules, templates, embeddings] = await Promise.all([
+      const [schedules, templates, embeddings, vectorStatus] = await Promise.all([
         this.prisma!.maintenanceSchedule.findMany({
           where: { deletedAt: null },
           select: { id: true },
@@ -544,13 +560,16 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
             scheduleId: string | null;
             templateId: string | null;
             sourceType: string;
+            model: string;
           }>
         >`
-          SELECT "scheduleId", "templateId", "sourceType"
+          SELECT "scheduleId", "templateId", "sourceType", "model"
           FROM "maintenance_embeddings"
         `,
+        this.prisma!.$queryRaw<Array<{ available: boolean }>>`
+          SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS available
+        `,
       ]);
-
       const eligibleSources = new Set([
         ...schedules.map((schedule) => `MAINTENANCE_SCHEDULE:${schedule.id}`),
         ...templates
@@ -561,7 +580,10 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           )
           .map((template) => `CHECKLIST_TEMPLATE:${template.id}`),
       ]);
-      const indexedSources = embeddings.map((embedding) => {
+      const usableEmbeddings = embeddings.filter(
+        (embedding) => embedding.model === embeddingModel(),
+      );
+      const indexedSources = usableEmbeddings.map((embedding) => {
         if (
           embedding.sourceType === 'MAINTENANCE_SCHEDULE' &&
           embedding.scheduleId
@@ -584,6 +606,12 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
         (source) => !eligibleSources.has(source),
       ).length;
       const duplicates = indexedSources.length - indexedSet.size;
+      const searchMode: AnalyticsDataHealthResponse['semanticIndex']['searchMode'] =
+        Boolean(process.env['GEMINI_API_KEY']?.trim()) &&
+        vectorStatus[0]?.available &&
+        usableEmbeddings.length > 0
+          ? 'semantic'
+          : 'keyword_fallback';
       const exact =
         unmatchedRecords === 0 && extraRecords === 0 && duplicates === 0;
       const eligibleRecords = eligibleSources.size;
@@ -604,8 +632,9 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
             : exact
               ? 'verified'
               : 'incomplete',
+        searchMode,
         eligibleRecords,
-        indexedRecords: embeddings.length,
+        indexedRecords: usableEmbeddings.length,
         coveragePercentage,
         unmatchedRecords: unmatchedRecords + extraRecords + duplicates,
       };
@@ -613,6 +642,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn('Semantic embedding coverage is unavailable.');
       return {
         state: 'unavailable',
+        searchMode: 'keyword_fallback',
         eligibleRecords: null,
         indexedRecords: null,
         coveragePercentage: null,
@@ -632,6 +662,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       }
       this.pool = new pg.Pool({ connectionString, max: Math.max(1, dbPoolLimit() - 1), connectionTimeoutMillis: 2000, query_timeout: 2000 });
       this.prisma = new PrismaClient({ adapter: new PrismaPg(this.pool) });
+      this.semanticIndexService.setPrismaClient(this.prisma);
     }
 
     this.isSyncing = true;
@@ -1092,5 +1123,46 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.isSyncing = false;
     }
+  }
+
+  private async runSemanticIndexCatchup(): Promise<void> {
+    if (!this.semanticIndexService.configured) return;
+    try {
+      let total = 0;
+      for (let batch = 0; batch < SEMANTIC_CATCHUP_BATCHES_PER_RUN; batch += 1) {
+        const count = await this.semanticIndexService.catchUp();
+        total += count;
+        if (count < SEMANTIC_CATCHUP_BATCH_SIZE) break;
+      }
+      if (total > 0) this.logger.log(`Semantic index catch-up embedded ${total} source(s).`);
+    } catch (error) {
+      this.logger.warn(`Semantic index catch-up will retry later: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async searchMaintenanceSchedules(query: string | undefined, limit = '6') {
+    const requested = Math.min(Math.max(Number(limit) || 6, 1), 50);
+    const normalized = String(query ?? '').trim();
+    if (!normalized) return this.analyticsService.searchMaintenanceSchedules(query, String(requested));
+    try {
+      const scheduleIds = await this.semanticIndexService.findSimilarScheduleIds(normalized, requested);
+      if (scheduleIds.length) {
+        const semanticResult = await this.analyticsService.searchMaintenanceSchedules(
+          normalized,
+          String(requested),
+          scheduleIds,
+          'semantic',
+        );
+        if (semanticResult.schedules.length) return semanticResult;
+      }
+    } catch (error) {
+      this.logger.warn(`Semantic schedule search fell back to keyword search: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return this.analyticsService.searchMaintenanceSchedules(
+      normalized,
+      String(requested),
+      undefined,
+      this.semanticIndexService.configured ? 'keyword_fallback' : 'keyword_unconfigured',
+    );
   }
 }
