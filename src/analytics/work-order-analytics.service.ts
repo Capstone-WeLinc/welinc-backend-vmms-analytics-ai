@@ -1,20 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { DuckDbDataMartService } from './duckdb-datamart.service';
 import { GeminiAiService } from './gemini-ai.service';
-
-const MAX_RECOMMENDATION_ITEMS = 20;
-const MAX_RECOMMENDATION_ITEM_LENGTH = 250;
-const MAX_RECOMMENDATION_INPUT_LENGTH = 3_000;
-const MAX_RECOMMENDATION_TITLE_LENGTH = 120;
-const MAX_RECOMMENDATION_VEHICLE_LENGTH = 80;
-
-function boundedText(value: unknown, field: string, maxLength: number): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') throw new BadRequestException(`${field} must be text.`);
-  const text = value.trim();
-  if (text.length > maxLength) throw new BadRequestException(`${field} is too long.`);
-  return text || undefined;
-}
 
 @Injectable()
 export class WorkOrderAnalyticsService {
@@ -298,91 +284,6 @@ export class WorkOrderAnalyticsService {
     };
   }
 
-  async getWorkOrderRecommendations(
-    id: string,
-    customTitle?: string,
-    customVehicle?: string,
-    checklistItems?: Array<{ text: string }> | string[],
-  ) {
-    let title = boundedText(customTitle, 'Title', MAX_RECOMMENDATION_TITLE_LENGTH) || 'Maintenance Work Order';
-    let vehiclePlate = boundedText(customVehicle, 'Vehicle', MAX_RECOMMENDATION_VEHICLE_LENGTH) || 'Vehicle';
-    if (checklistItems !== undefined && !Array.isArray(checklistItems)) {
-      throw new BadRequestException('Checklist items must be a list.');
-    }
-    if ((checklistItems?.length ?? 0) > MAX_RECOMMENDATION_ITEMS) {
-      throw new BadRequestException(`Checklist items cannot exceed ${MAX_RECOMMENDATION_ITEMS}.`);
-    }
-    const items: string[] = (checklistItems ?? []).map((item) => {
-      const text = typeof item === 'string'
-        ? item
-        : item && typeof item === 'object' && typeof item.text === 'string'
-          ? item.text
-          : undefined;
-      if (text === undefined) throw new BadRequestException('Each checklist item must contain text.');
-      const normalized = text.trim();
-      if (normalized.length > MAX_RECOMMENDATION_ITEM_LENGTH) {
-        throw new BadRequestException(`Checklist items cannot exceed ${MAX_RECOMMENDATION_ITEM_LENGTH} characters each.`);
-      }
-      return normalized;
-    }).filter(Boolean);
-    if (items.reduce((total, item) => total + item.length, 0) > MAX_RECOMMENDATION_INPUT_LENGTH) {
-      throw new BadRequestException(`Checklist text cannot exceed ${MAX_RECOMMENDATION_INPUT_LENGTH} characters in total.`);
-    }
-
-    let workOrderData: any = null;
-    try {
-      const res = await this.getWorkOrderById(id);
-      workOrderData = res.workOrder;
-      title = workOrderData.maintenanceTitle || title;
-      vehiclePlate = workOrderData.vehiclePlate || vehiclePlate;
-    } catch {
-      // Allow standalone recommendations if scheduleId is virtual or missing
-    }
-
-    const steps = items.length
-      ? items.map((itemText, idx) => ({
-          stepNumber: idx + 1,
-          title: itemText,
-          description: `Follow OEM service guidelines to inspect, service, or test ${itemText}. Verify proper torque, cleanliness, and operation.`,
-          priority: idx < 2 ? 'HIGH' : idx < 4 ? 'MEDIUM' : 'NORMAL',
-        }))
-      : this.getDefaultChecklistSteps(title);
-
-    const itemsList = items.length
-      ? items.map((it, i) => `${i + 1}. ${it}`).join('\n')
-      : 'Default inspection & service checklist';
-
-    const prompt = `Service Advisor Advisory:
-Task: ${title} (${vehiclePlate})
-${workOrderData ? `Status: ${workOrderData.statusLabel}` : ''}
-
-Checklist Items:
-${itemsList}
-
-Provide brief, bulleted guidance (1-2 sentences per section max):
-1. Safety & PPE Requirements
-2. Diagnostic Tools & Parts Needed
-3. Item Execution Instructions
-4. Quality Control Sign-off`;
-
-    let aiRecommendations = '';
-    try {
-      aiRecommendations = await this.geminiAiService.generateGeminiText(prompt, 350);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      aiRecommendations = `Technical Advisory for ${title} (${vehiclePlate}):\n- Perform standard pre-service safety isolation.\n- Refer to VMMS OEM manual for torque specs and fluid capacities.\n- Verify leak-free operation prior to sign-off.\n\n(AI advisory fallback: ${msg})`;
-    }
-
-    return {
-      scheduleId: id,
-      title,
-      vehiclePlate,
-      workOrder: workOrderData,
-      checklist: steps,
-      aiRecommendations,
-    };
-  }
-
   async getWorkOrderAiInsights(snapshotMetadata: any): Promise<string> {
     return this.geminiAiService.getWorkOrderAiInsights(async () => {
       const summary = await this.getWorkOrderSummary(snapshotMetadata);
@@ -452,21 +353,8 @@ Respond in this exact format:
     });
   }
 
-  private getDefaultChecklistSteps(title: string) {
-    return [
-      { stepNumber: 1, title: 'Pre-Work Safety & Visual Inspection', description: 'Inspect workspace, secure vehicle, check for leaks/damage around area.', priority: 'HIGH' },
-      { stepNumber: 2, title: 'Component Disassembly & Inspection', description: `Access and inspect components relevant to ${title}.`, priority: 'HIGH' },
-      { stepNumber: 3, title: 'Part Replacement / Fluid Service', description: 'Replace worn parts or fluids according to VMMS service manual standards.', priority: 'HIGH' },
-      { stepNumber: 4, title: 'Torque & Fastener Verification', description: 'Verify all bolts, fittings, and clamps are torqued to OEM specifications.', priority: 'MEDIUM' },
-      { stepNumber: 5, title: 'Post-Service Test & Diagnostics', description: 'Run engine/system test, verify zero leakage or error codes.', priority: 'MEDIUM' },
-      { stepNumber: 6, title: 'Sign-off & Work Order Logging', description: 'Log completed tasks, parts used, and updated odometer reading.', priority: 'LOW' },
-    ];
-  }
-
   private toNumber(value: unknown): number {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return value;
-    }
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'string') {
       const parsed = Number(value.replace(/[^0-9.-]/g, ''));
       return Number.isFinite(parsed) ? parsed : 0;

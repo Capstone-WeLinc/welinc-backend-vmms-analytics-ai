@@ -29,7 +29,7 @@ caller's own token.
 
 Fleet summaries, searches, reports and aggregate AI insights require Admin or
 Operations. Manual sync requires Admin. Mechanic and Chief Mechanic can access
-only their assigned work-order detail/advisory endpoints. Mechanic responses omit
+only their assigned work-order detail endpoint. Mechanic responses omit
 financial fields; Chief Mechanic receives individual costs only for submitted
 (`DONE`) or approved (`COMPLETED`) work. Only `/analytics/health` is public.
 These controls apply to the legacy route aliases too.

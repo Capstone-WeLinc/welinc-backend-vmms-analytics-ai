@@ -306,19 +306,6 @@ export class AnalyticsService implements OnModuleDestroy {
     return this.workOrderAnalyticsService.getWorkOrderById(id);
   }
 
-  async getWorkOrderRecommendations(
-    id: string,
-    customTitle?: string,
-    customVehicle?: string,
-    checklistItems?: Array<{ text: string }> | string[],
-  ) {
-    return this.workOrderAnalyticsService.getWorkOrderRecommendations(id, customTitle, customVehicle, checklistItems);
-  }
-
-  async getScheduleWithAi(id: string) {
-    return this.getWorkOrderRecommendations(id);
-  }
-
   async getWorkOrderAiInsights(): Promise<string> {
     return this.withDataMart(async (connection) => {
       const snapshot = await this.getSnapshot(connection);
