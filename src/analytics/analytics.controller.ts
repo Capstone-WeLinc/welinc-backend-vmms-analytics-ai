@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Param, Post, Query, ServiceUnavailableException } from '@nestjs/common';
 import {
   AnalyticsService,
   type AnalyticsInsightJobStatusResponse,
@@ -167,29 +167,4 @@ export class AnalyticsController {
     return this.analyticsService.getWorkOrderById(id);
   }
 
-  @AnalyticsAccess('assigned-ai')
-  @Get('workorders/recommendations/:id')
-  getWorkOrderRecommendations(
-    @Param('id') id: string,
-    @Query('title') queryTitle?: string,
-    @Query('vehicle') queryVehicle?: string,
-    @Query('items') itemsQuery?: string,
-    @Body() body?: { title?: string; vehicle?: string; checklistItems?: Array<{ text: string }> },
-  ) {
-    const title = body?.title || queryTitle;
-    const vehicle = body?.vehicle || queryVehicle;
-    const checklistItems =
-      body?.checklistItems ||
-      (itemsQuery ? itemsQuery.split('|').filter(Boolean).map((text) => ({ text })) : undefined);
-    return this.analyticsService.getWorkOrderRecommendations(id, title, vehicle, checklistItems);
-  }
-
-  @AnalyticsAccess('assigned-ai')
-  @Post('workorders/recommendations/:id')
-  postWorkOrderRecommendations(
-    @Param('id') id: string,
-    @Body() body?: { title?: string; vehicle?: string; checklistItems?: Array<{ text: string }> },
-  ) {
-    return this.analyticsService.getWorkOrderRecommendations(id, body?.title, body?.vehicle, body?.checklistItems);
-  }
 }

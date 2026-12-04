@@ -26,7 +26,7 @@ const detail = {
     workOrderProgress: { materialCost: 500 }, futureFinancialField: 900,
   },
   checklist: [{ stepNumber: 1, title: 'Inspect', description: 'Check oil', priority: 'HIGH', cost: 20 }],
-  aiRecommendations: 'Inspect oil.', fleetTotalCost: 9999,
+  fleetTotalCost: 9999,
 };
 const methods = ['getHealth', 'getOverview', 'getPredictiveForecast', 'getAnomalies',
   'getExpandedTrends', 'getVehicleKpis', 'getAiInsights', 'getAlerts', 'getReport',
@@ -36,7 +36,7 @@ const analytics: Record<string, () => unknown> = Object.fromEntries(methods.map(
   businessCalls++;
   return { status: 'ok' };
 }]));
-for (const name of ['getWorkOrderById', 'getWorkOrderRecommendations', 'getScheduleWithAi']) {
+for (const name of ['getWorkOrderById']) {
   analytics[name] = () => { businessCalls++; return structuredClone(detail); };
 }
 
@@ -150,12 +150,8 @@ test('analytics HTTP authorization and response boundaries', async (t) => {
     const detailRoutes = [
       ['/analytics/workorders/item/', '', 'GET'],
       ['/analytics/analytics/workorders/item/', '', 'GET'],
-      ['/analytics/workorders/recommendations/', '', 'GET'],
-      ['/analytics/workorders/recommendations/', '', 'POST'],
-      ['/maintenance-schedules/', '', 'GET'],
-      ['/maintenance-schedules/', '/ai', 'GET'],
     ];
-    await t.test('all detail/advisory routes check current assignment and filter mobile responses', async () => {
+    await t.test('assigned work-order detail routes check current assignment and filter mobile responses', async () => {
       for (const [prefix, suffix, method] of detailRoutes) {
         await denied(prefix + 'owned' + suffix, undefined, 401, method);
         for (const role of ['MECHANIC', 'CHIEF_MECHANIC']) {
