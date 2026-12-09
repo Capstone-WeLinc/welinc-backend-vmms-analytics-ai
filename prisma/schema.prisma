@@ -28,7 +28,7 @@ model MaintenanceSchedule {
   title                      String            @db.VarChar(100)
   garageId                   String?           @map("garage_id") @db.VarChar(50)
   accountType                String?           @map("account_type")
-  status                     MaintenanceStatus @default(PENDING)
+  status                     MaintenanceStatus @default(UPCOMING)
   assignedMechanic           String            @map("assigned_mechanic") @db.VarChar(100)
   checklistTemplateId        String?           @db.Uuid @map("checklist_template_id")
   odometerReading            Int?              @map("odometer_reading")
@@ -55,7 +55,7 @@ model MaintenanceSchedule {
 }
 
 enum MaintenanceStatus {
-  PENDING
+  UPCOMING
   DUE
   IN_PROGRESS
   DONE

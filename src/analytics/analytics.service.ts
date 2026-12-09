@@ -108,7 +108,7 @@ export class AnalyticsService implements OnModuleDestroy {
           `SELECT status, scheduleCount, percentage
            FROM maintenance_status_summary
            ORDER BY CASE status
-             WHEN 'PENDING' THEN 1 WHEN 'DUE' THEN 2 WHEN 'IN_PROGRESS' THEN 3
+             WHEN 'UPCOMING' THEN 1 WHEN 'DUE' THEN 2 WHEN 'IN_PROGRESS' THEN 3
              WHEN 'COMPLETED' THEN 4 WHEN 'OVERDUE' THEN 5 WHEN 'CANCELLED' THEN 6
              ELSE 7 END`,
         ),
@@ -436,7 +436,7 @@ export class AnalyticsService implements OnModuleDestroy {
 
       const prompt = `Analyze and report using only the supplied data. Do not invent counts, dates, costs, or percentages. If evidence is insufficient, state that limitation.
 Data:
-- Fleet: ${s.totalVehicles} veh (${s.activeMaintenanceVehicles} in maint). Sched: ${s.totalSchedules} (${s.pendingSchedules} pend, ${s.inProgressSchedules} act, ${s.overdueSchedules} overdue, ${s.completedSchedules} done, ${s.dueWithin7Days} due 7d). AvgOdo: ${s.averageOdometer}. Cost: ${fmt(totalMaintenanceCost)} (Avg/Sched: ${fmt(avgCostPerSchedule)}, Avg/Veh: ${fmt(avgCostPerVehicle)}). Perf: ${s.fleetPerformance}%.${trendLine ? `\n- ${trendLine}` : ''}
+- Fleet: ${s.totalVehicles} veh (${s.activeMaintenanceVehicles} in maint). Sched: ${s.totalSchedules} (${s.pendingSchedules} upcoming, ${s.inProgressSchedules} act, ${s.overdueSchedules} overdue, ${s.completedSchedules} done, ${s.dueWithin7Days} due 7d). AvgOdo: ${s.averageOdometer}. Cost: ${fmt(totalMaintenanceCost)} (Avg/Sched: ${fmt(avgCostPerSchedule)}, Avg/Veh: ${fmt(avgCostPerVehicle)}). Perf: ${s.fleetPerformance}%.${trendLine ? `\n- ${trendLine}` : ''}
 - Alerts: ${topAlerts || 'None'} (${alertCounts.HIGH}H/${alertCounts.MEDIUM}M/${alertCounts.LOW}L)
 - Risk: ${topVehicles || 'None'} (${riskCounts.HIGH}H/${riskCounts.MEDIUM}M/${riskCounts.LOW}L)
 - Forecast: 7d:${forecast.dueIn7Days || 0}, 30d:${forecast.dueIn30Days || 0}, 90d:${forecast.dueIn90Days || 0}${anomaliesText ? `\n- Anomalies: ${anomaliesText}` : ''}${trendsText ? `\n- Top: ${trendsText}` : ''}
@@ -854,7 +854,7 @@ Format:
       metrics: [
         metric('totalVehicles', 'Total vehicles', 'vehicles'),
         metric('totalSchedules', 'Total schedules', 'schedules'),
-        metric('pendingSchedules', 'Pending schedules', 'schedules'),
+        metric('pendingSchedules', 'Upcoming schedules', 'schedules'),
         metric('inProgressSchedules', 'In-progress schedules', 'schedules'),
         metric('overdueSchedules', 'Overdue schedules', 'schedules'),
         metric('completedSchedules', 'Completed schedules', 'schedules'),
