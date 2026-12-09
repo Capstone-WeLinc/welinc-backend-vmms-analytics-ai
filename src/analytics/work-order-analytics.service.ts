@@ -20,7 +20,7 @@ export class WorkOrderAnalyticsService {
          FROM maintenance_schedule_summary
          GROUP BY scheduleStatus
          ORDER BY CASE scheduleStatus
-           WHEN 'PENDING' THEN 1 WHEN 'DUE' THEN 2 WHEN 'IN_PROGRESS' THEN 3
+           WHEN 'UPCOMING' THEN 1 WHEN 'DUE' THEN 2 WHEN 'IN_PROGRESS' THEN 3
            WHEN 'COMPLETED' THEN 4 WHEN 'OVERDUE' THEN 5 WHEN 'CANCELLED' THEN 6
            ELSE 7 END`,
       ),
@@ -65,7 +65,7 @@ export class WorkOrderAnalyticsService {
       dataSource: snapshotMetadata,
       summary: {
         totalWorkOrders: Object.values(totals).reduce((s: number, v) => s + (v as number), 0),
-        openWorkOrders: (totals['PENDING'] ?? 0) + (totals['DUE'] ?? 0),
+        openWorkOrders: (totals['UPCOMING'] ?? 0) + (totals['DUE'] ?? 0),
         inProgressWorkOrders: totals['IN_PROGRESS'] ?? 0,
         overdueWorkOrders: totals['OVERDUE'] ?? 0,
         completedWorkOrders: totals['COMPLETED'] ?? 0,
@@ -91,7 +91,7 @@ export class WorkOrderAnalyticsService {
          CAST(SUM(CASE WHEN scheduleStatus = 'COMPLETED' THEN 1 ELSE 0 END) AS INTEGER) AS completed,
          CAST(SUM(CASE WHEN scheduleStatus = 'IN_PROGRESS' THEN 1 ELSE 0 END) AS INTEGER) AS inProgress,
          CAST(SUM(CASE WHEN scheduleStatus = 'OVERDUE' THEN 1 ELSE 0 END) AS INTEGER) AS overdue,
-         CAST(SUM(CASE WHEN scheduleStatus IN ('PENDING', 'DUE') THEN 1 ELSE 0 END) AS INTEGER) AS pending,
+         CAST(SUM(CASE WHEN scheduleStatus IN ('UPCOMING', 'DUE') THEN 1 ELSE 0 END) AS INTEGER) AS pending,
          CAST(ROUND(
            SUM(CASE WHEN scheduleStatus = 'COMPLETED' THEN 1 ELSE 0 END) * 100.0 /
            NULLIF(COUNT(*), 0), 1
@@ -165,7 +165,7 @@ export class WorkOrderAnalyticsService {
          CAST(totalCost AS DOUBLE) AS totalCost
        FROM maintenance_schedule_summary
        ${where}
-       ORDER BY CASE scheduleStatus WHEN 'OVERDUE' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'DUE' THEN 3 WHEN 'PENDING' THEN 4 ELSE 5 END, nextDueDate NULLS LAST
+       ORDER BY CASE scheduleStatus WHEN 'OVERDUE' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'DUE' THEN 3 WHEN 'UPCOMING' THEN 4 ELSE 5 END, nextDueDate NULLS LAST
        LIMIT ${max}`,
     );
 
@@ -196,7 +196,7 @@ export class WorkOrderAnalyticsService {
                 ? 'Due Soon'
                 : r.status === 'CANCELLED'
                   ? 'Cancelled'
-                  : 'Pending';
+                  : 'Upcoming';
 
       return {
         ...r,
@@ -268,7 +268,7 @@ export class WorkOrderAnalyticsService {
               ? 'Due Soon'
               : r.status === 'CANCELLED'
                 ? 'Cancelled'
-                : 'Pending';
+                : 'Upcoming';
 
     return {
       workOrder: {
