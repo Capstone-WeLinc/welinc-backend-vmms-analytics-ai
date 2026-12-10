@@ -37,7 +37,7 @@ function positiveInteger(value: string | undefined, fallback: number): number {
 }
 
 const STATUS_ORDER = [
-  MaintenanceStatus.PENDING,
+  MaintenanceStatus.UPCOMING,
   MaintenanceStatus.DUE,
   MaintenanceStatus.IN_PROGRESS,
   MaintenanceStatus.DONE,
@@ -530,7 +530,7 @@ async function main(): Promise<void> {
           (vehicle) => vehicle.status === 'UNDER_REPAIR',
         ).length,
         totalSchedules: schedules.length,
-        pendingSchedules: statusCounts.get(MaintenanceStatus.PENDING) ?? 0,
+        pendingSchedules: statusCounts.get(MaintenanceStatus.UPCOMING) ?? 0,
         dueSchedules: statusCounts.get(MaintenanceStatus.DUE) ?? 0,
         inProgressSchedules:
           statusCounts.get(MaintenanceStatus.IN_PROGRESS) ?? 0,
