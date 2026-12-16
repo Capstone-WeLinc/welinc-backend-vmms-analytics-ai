@@ -127,12 +127,12 @@ export class VehicleKpiService {
   async getVehicleKpis(snapshotMetadata: any) {
     const conn = await this.dataMartService.getConnection();
     const vehicles = await this.dataMartService.query(
-      `SELECT vehicleId, plateNumber, vehicleModel, vehicleStatus,
-              currentOdometer, totalSchedules, activeSchedules,
-              completedSchedules, overdueSchedules, dueWithin7Days,
-              maintenanceCost, completionRate,
-              CAST(latestMaintenanceDate AS VARCHAR) AS latestMaintenanceDate,
-              CAST(nextDueDate AS VARCHAR) AS nextDueDate, riskLevel,
+      `SELECT k.vehicleId, k.plateNumber, k.vehicleModel, k.vehicleStatus,
+              k.currentOdometer, k.totalSchedules, k.activeSchedules,
+              k.completedSchedules, k.overdueSchedules, k.dueWithin7Days,
+              k.maintenanceCost, k.completionRate,
+              CAST(k.latestMaintenanceDate AS VARCHAR) AS latestMaintenanceDate,
+              CAST(k.nextDueDate AS VARCHAR) AS nextDueDate, k.riskLevel,
               COALESCE(e.unresolvedFindings, 0) AS unresolvedFindings,
               COALESCE(e.openRepairFollowUps, 0) AS openRepairFollowUps,
               COALESCE(e.referralEpisodes12m, 0) AS referralEpisodes12m,
@@ -141,8 +141,8 @@ export class VehicleKpiService {
               COALESCE(e.referralsJson, '[]') AS referralsJson
        FROM vehicle_maintenance_kpi k
        LEFT JOIN vehicle_maintenance_evidence e ON e.vehicleId = k.vehicleId
-       ORDER BY CASE riskLevel WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END,
-                plateNumber`,
+       ORDER BY CASE k.riskLevel WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END,
+                k.plateNumber`,
     );
 
     const vehiclesWithRiskReason = (vehicles || []).map((vehicle: any) => {
