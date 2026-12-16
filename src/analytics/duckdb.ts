@@ -66,6 +66,7 @@ export interface AnalyticsSnapshotRow {
 export function createAnalyticsSourceRevision(
   vehicles: readonly { id: string; updatedAt: Date }[],
   schedules: readonly { id: string; updatedAt: Date }[],
+  referrals: readonly { id: string; updatedAt: Date }[] = [],
 ): string {
   return createHash('sha256')
     .update(
@@ -77,6 +78,10 @@ export function createAnalyticsSourceRevision(
         ...schedules.map(
           (schedule) =>
             `schedule:${schedule.id}:${schedule.updatedAt.toISOString()}`,
+        ),
+        ...referrals.map(
+          (referral) =>
+            `referral:${referral.id}:${referral.updatedAt.toISOString()}`,
         ),
       ]
         .sort()
@@ -120,10 +125,16 @@ export interface VehicleMaintenanceKpiRow {
 
 export interface MaintenanceAlertRow {
   alertId: string;
+  vehicleId: string;
   scheduleId: string;
+  checklistItemId: string | null;
+  findingNote: string | null;
+  referralId: string | null;
+  referralStatus: string | null;
+  recurrenceCount: number;
   vehiclePlate: string;
   severity: 'MEDIUM' | 'HIGH';
-  alertType: 'DUE_SOON' | 'OVERDUE_MAINTENANCE';
+  alertType: 'DUE_SOON' | 'OVERDUE_MAINTENANCE' | 'FAILED_CHECKLIST' | 'REPAIR_REFERRAL' | 'REPEAT_REPAIR';
   maintenanceTitle: string;
   message: string;
   recommendedAction: string;
@@ -131,11 +142,22 @@ export interface MaintenanceAlertRow {
   generatedAt: Date;
 }
 
+export interface VehicleMaintenanceEvidenceRow {
+  vehicleId: string;
+  unresolvedFindings: number;
+  openRepairFollowUps: number;
+  referralEpisodes12m: number;
+  recurringItemIds: string[];
+  findingsJson: string;
+  referralsJson: string;
+}
+
 export interface PreparedAnalyticsRows {
   snapshot: AnalyticsSnapshotRow;
   statusSummary: readonly MaintenanceStatusSummaryRow[];
   monthlyTrends: readonly MaintenanceMonthlyTrendRow[];
   vehicleKpis: readonly VehicleMaintenanceKpiRow[];
+  maintenanceEvidence: readonly VehicleMaintenanceEvidenceRow[];
   alerts: readonly MaintenanceAlertRow[];
 }
 
@@ -268,6 +290,12 @@ export async function initializeDataMart(
     CREATE TABLE IF NOT EXISTS maintenance_alerts (
       alertId VARCHAR PRIMARY KEY,
       scheduleId VARCHAR NOT NULL,
+      vehicleId VARCHAR,
+      checklistItemId VARCHAR,
+      findingNote VARCHAR,
+      referralId VARCHAR,
+      referralStatus VARCHAR,
+      recurrenceCount INTEGER NOT NULL DEFAULT 0,
       vehiclePlate VARCHAR NOT NULL,
       severity VARCHAR NOT NULL,
       alertType VARCHAR NOT NULL,
@@ -276,6 +304,16 @@ export async function initializeDataMart(
       recommendedAction VARCHAR NOT NULL,
       dueDate TIMESTAMPTZ,
       generatedAt TIMESTAMPTZ NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vehicle_maintenance_evidence (
+      vehicleId VARCHAR PRIMARY KEY,
+      unresolvedFindings INTEGER NOT NULL DEFAULT 0,
+      openRepairFollowUps INTEGER NOT NULL DEFAULT 0,
+      referralEpisodes12m INTEGER NOT NULL DEFAULT 0,
+      recurringItemIds VARCHAR NOT NULL DEFAULT '[]',
+      findingsJson VARCHAR NOT NULL DEFAULT '[]',
+      referralsJson VARCHAR NOT NULL DEFAULT '[]'
     );
   `);
 
@@ -287,6 +325,12 @@ export async function initializeDataMart(
     ALTER TABLE maintenance_schedule_summary ADD COLUMN IF NOT EXISTS laborCost DOUBLE DEFAULT 0;
     ALTER TABLE maintenance_schedule_summary ADD COLUMN IF NOT EXISTS totalCost DOUBLE DEFAULT 0;
     ALTER TABLE maintenance_schedule_summary ADD COLUMN IF NOT EXISTS createdAt TIMESTAMPTZ;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS vehicleId VARCHAR;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS checklistItemId VARCHAR;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS findingNote VARCHAR;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS referralId VARCHAR;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS referralStatus VARCHAR;
+    ALTER TABLE maintenance_alerts ADD COLUMN IF NOT EXISTS recurrenceCount INTEGER DEFAULT 0;
 
     INSERT INTO analytics_ai_insight_attempt_history (sourceRevision, attemptedAt)
     SELECT sourceRevision, attemptedAt
@@ -546,6 +590,12 @@ export async function replacePreparedAnalytics(
     [
       'alertId',
       'scheduleId',
+      'vehicleId',
+      'checklistItemId',
+      'findingNote',
+      'referralId',
+      'referralStatus',
+      'recurrenceCount',
       'vehiclePlate',
       'severity',
       'alertType',
@@ -559,6 +609,12 @@ export async function replacePreparedAnalytics(
     (row) => [
       row.alertId,
       row.scheduleId,
+      row.vehicleId,
+      row.checklistItemId,
+      row.findingNote,
+      row.referralId,
+      row.referralStatus,
+      row.recurrenceCount,
       row.vehiclePlate,
       row.severity,
       row.alertType,
@@ -568,7 +624,33 @@ export async function replacePreparedAnalytics(
       row.dueDate?.toISOString() ?? null,
       row.generatedAt.toISOString(),
     ],
-    new Set([8, 9]),
+    new Set([14, 15]),
+  );
+
+  await connection.run('DELETE FROM vehicle_maintenance_evidence');
+  await insertBatches(
+    connection,
+    'vehicle_maintenance_evidence',
+    [
+      'vehicleId',
+      'unresolvedFindings',
+      'openRepairFollowUps',
+      'referralEpisodes12m',
+      'recurringItemIds',
+      'findingsJson',
+      'referralsJson',
+    ],
+    rows.maintenanceEvidence,
+    (row) => [
+      row.vehicleId,
+      row.unresolvedFindings,
+      row.openRepairFollowUps,
+      row.referralEpisodes12m,
+      JSON.stringify(row.recurringItemIds),
+      row.findingsJson,
+      row.referralsJson,
+    ],
+    new Set(),
   );
 }
 

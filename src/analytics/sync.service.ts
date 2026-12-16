@@ -15,6 +15,7 @@ import {
   MaintenanceMonthlyTrendRow,
   MaintenanceScheduleSummaryRow,
   MaintenanceStatusSummaryRow,
+  VehicleMaintenanceEvidenceRow,
   PreparedAnalyticsRows,
   replacePreparedAnalytics,
   replaceMaintenanceScheduleSummary,
@@ -201,6 +202,54 @@ function analyticsStatus(
   _generatedAt: Date,
 ): MaintenanceStatus {
   return status;
+}
+
+type InspectionFinding = {
+  vehicleId: string;
+  scheduleId: string;
+  itemId: string;
+  label: string;
+  note: string;
+  status: string;
+  reviewedAt: string;
+};
+
+type RepairReferral = {
+  id: string;
+  vehicleId: string;
+  maintenanceScheduleId: string | null;
+  status: string;
+  requestPayload: unknown;
+  repairTicketNumber: string | null;
+  repairStatus: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function inspectionHistory(progress: unknown): Array<Record<string, unknown>> {
+  const history = asRecord(progress).inspectionHistory;
+  return Array.isArray(history) ? history.map(asRecord) : [];
+}
+
+function failedItems(payload: unknown): Array<{ itemId: string; label: string; note: string }> {
+  const root = asRecord(payload);
+  const candidates = [root.inspectionItems, root.failedItems, root.findings, root.items];
+  const rows = candidates.find(Array.isArray) as unknown[] | undefined;
+  return (rows ?? []).map(asRecord).flatMap((item) => {
+    const itemId = String(item.checklistItemId ?? item.id ?? '').trim();
+    if (!itemId) return [];
+    return [{
+      itemId,
+      label: String(item.label ?? item.itemLabel ?? 'Checklist item'),
+      note: String(item.note ?? item.finding ?? ''),
+    }];
+  });
 }
 
 @Injectable()
@@ -707,6 +756,17 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           }),
         ]);
 
+      const referrals = await this.prisma.$queryRawUnsafe<RepairReferral[]>(`
+        SELECT id::text AS "id", vehicle_id::text AS "vehicleId",
+               maintenance_schedule_id::text AS "maintenanceScheduleId",
+               status::text AS "status", request_payload AS "requestPayload",
+               repair_ticket_number AS "repairTicketNumber",
+               repair_status AS "repairStatus", created_at AS "createdAt",
+               updated_at AS "updatedAt"
+        FROM vmms_repair_referrals
+        WHERE source = 'INSPECTION'
+      `);
+
 
         type VehicleRecord = (typeof vehicles)[number];
         type ScheduleRecord = (typeof schedules)[number];
@@ -720,6 +780,11 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
         const vehicleById = new Map<string, VehicleRecord>(
           vehicles.map((vehicle) => [vehicle.id, vehicle]),
         );
+        const vehicleByPlate = new Map<string, VehicleRecord>(
+          vehicles.map((vehicle) => [vehicle.plateNumber, vehicle]),
+        );
+        const stableVehicleForSchedule = (vehicleReference: string) =>
+          vehicleById.get(vehicleReference) ?? vehicleByPlate.get(vehicleReference);
 
         const vehicleRows: VehicleSummaryRow[] = vehicles.map((vehicle) => {
           const matching = schedulesByPlate.get(vehicle.id) ?? [];
@@ -763,6 +828,106 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
             ),
           ]),
         );
+
+        const historyRows = schedules.flatMap((schedule) =>
+          inspectionHistory(schedule.workOrderProgress).flatMap((event) => {
+            const reviewedAt = String(event.reviewedAt ?? event.createdAt ?? schedule.updatedAt.toISOString());
+            const items = Array.isArray(event.items) ? event.items.map(asRecord) : [];
+            return items.flatMap((item): InspectionFinding[] => {
+              const itemId = String(item.id ?? item.checklistItemId ?? '').trim();
+              const status = String(item.status ?? '').toLowerCase();
+              if (!itemId || !['pass', 'fail'].includes(status)) return [];
+              return [{
+                vehicleId: stableVehicleForSchedule(schedule.vehicleId)?.id ?? schedule.vehicleId,
+                scheduleId: schedule.id,
+                itemId,
+                label: String(item.label ?? 'Checklist item'),
+                note: String(item.note ?? ''),
+                status,
+                reviewedAt,
+              }];
+            });
+          }),
+        );
+        const latestFindingByItem = new Map<string, InspectionFinding>();
+        for (const finding of historyRows) {
+          const key = `${finding.vehicleId}:${finding.itemId}`;
+          const previous = latestFindingByItem.get(key);
+          if (!previous || Date.parse(finding.reviewedAt) >= Date.parse(previous.reviewedAt)) {
+            latestFindingByItem.set(key, finding);
+          }
+        }
+        const activeFindings = [...latestFindingByItem.values()].filter((finding) => finding.status === 'fail');
+        const referralItems = new Map<string, ReturnType<typeof failedItems>>(
+          referrals.map((referral) => [referral.id, failedItems(referral.requestPayload)]),
+        );
+        const passDatesByVehicle = new Map<string, number[]>();
+        for (const event of schedules.flatMap((schedule) => inspectionHistory(schedule.workOrderProgress).map((entry) => ({ schedule, entry })))) {
+          if (String(event.entry.outcome ?? '').toUpperCase() === 'PASS') {
+            const date = Date.parse(String(event.entry.reviewedAt ?? ''));
+            if (Number.isFinite(date)) {
+              const stableVehicleId = stableVehicleForSchedule(event.schedule.vehicleId)?.id ?? event.schedule.vehicleId;
+              const current = passDatesByVehicle.get(stableVehicleId) ?? [];
+              current.push(date);
+              passDatesByVehicle.set(stableVehicleId, current);
+            }
+          }
+        }
+        for (const dates of passDatesByVehicle.values()) dates.sort((a, b) => a - b);
+        const evidenceByVehicle = new Map<string, VehicleMaintenanceEvidenceRow>();
+        const referralWindowStart = generatedAt.getTime() - 365 * 24 * 60 * 60 * 1000;
+        for (const vehicle of vehicles) {
+          const vehicleFindings = activeFindings.filter((finding) => finding.vehicleId === vehicle.id);
+          const vehicleReferrals = referrals.filter((referral) => referral.vehicleId === vehicle.id).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+          let referralEpisodes12m = 0;
+          const recurringItems = new Set<string>();
+          const previouslyRepairedItemIds = new Set<string>();
+          let previousClosedAndVerifiedAt: number | null = null;
+          const referralSummaries = vehicleReferrals.map((referral, referralIndex) => {
+            const referredItems = referralItems.get(referral.id) ?? [];
+            const createdAt = referral.createdAt.getTime();
+            const closed = String(referral.repairStatus ?? '').toUpperCase() === 'CLOSED';
+            const nextReferralAt = vehicleReferrals[referralIndex + 1]?.createdAt.getTime() ?? Number.POSITIVE_INFINITY;
+            const closedAt = Math.max(createdAt, referral.updatedAt.getTime());
+            const passAt = (passDatesByVehicle.get(vehicle.id) ?? []).find((date) => date > closedAt && date < nextReferralAt) ?? 0;
+            const verified = closed && passAt > closedAt;
+            const terminal = ['REJECTED', 'CANCELLED'].includes(String(referral.status).toUpperCase()) || String(referral.repairStatus ?? '').toUpperCase() === 'CANCELLED';
+            const open = !terminal && !verified;
+            const recurrence = createdAt >= referralWindowStart && previousClosedAndVerifiedAt !== null && previousClosedAndVerifiedAt < createdAt;
+            if (recurrence) {
+              referralEpisodes12m += 1;
+              for (const item of referredItems) {
+                if (previouslyRepairedItemIds.has(item.itemId)) recurringItems.add(item.itemId);
+              }
+            }
+            if (verified) {
+              previousClosedAndVerifiedAt = Math.max(previousClosedAndVerifiedAt ?? 0, passAt);
+              for (const item of referredItems) previouslyRepairedItemIds.add(item.itemId);
+            }
+            return {
+              id: referral.id,
+              scheduleId: referral.maintenanceScheduleId,
+              ticket: referral.repairTicketNumber,
+              status: referral.status,
+              repairStatus: referral.repairStatus,
+              createdAt: referral.createdAt.toISOString(),
+              open,
+              recurrence,
+              items: referredItems,
+            };
+          });
+          const openReferrals = referralSummaries.filter((referral) => referral.open);
+          evidenceByVehicle.set(vehicle.id, {
+            vehicleId: vehicle.id,
+            unresolvedFindings: vehicleFindings.length,
+            openRepairFollowUps: openReferrals.length ? 1 : 0,
+            referralEpisodes12m,
+            recurringItemIds: [...recurringItems],
+            findingsJson: JSON.stringify(vehicleFindings),
+            referralsJson: JSON.stringify(referralSummaries),
+          });
+        }
+        const maintenanceEvidence = [...evidenceByVehicle.values()];
 
         const scheduleRows: MaintenanceScheduleSummaryRow[] = schedules.map(
           (schedule) => ({
@@ -945,7 +1110,13 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
               return [
                 {
                   alertId: `OVERDUE:${schedule.id}`,
+                  vehicleId: schedule.vehicleId,
                   scheduleId: schedule.id,
+                  checklistItemId: null,
+                  findingNote: null,
+                  referralId: null,
+                  referralStatus: null,
+                  recurrenceCount: 0,
                   vehiclePlate:
                     vehicleById.get(schedule.vehicleId)?.plateNumber ??
                     schedule.vehicleId,
@@ -964,7 +1135,13 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
               return [
                 {
                   alertId: `DUE_SOON:${schedule.id}`,
+                  vehicleId: schedule.vehicleId,
                   scheduleId: schedule.id,
+                  checklistItemId: null,
+                  findingNote: null,
+                  referralId: null,
+                  referralStatus: null,
+                  recurrenceCount: 0,
                   vehiclePlate:
                     vehicleById.get(schedule.vehicleId)?.plateNumber ??
                     schedule.vehicleId,
@@ -983,6 +1160,71 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           },
         );
 
+        for (const finding of activeFindings) {
+          const evidence = evidenceByVehicle.get(finding.vehicleId)!;
+          alerts.push({
+            alertId: `FAILED_CHECKLIST:${finding.vehicleId}:${finding.itemId}`,
+            vehicleId: finding.vehicleId,
+            scheduleId: finding.scheduleId,
+            checklistItemId: finding.itemId,
+            findingNote: finding.note || null,
+            referralId: null,
+            referralStatus: null,
+            recurrenceCount: evidence.referralEpisodes12m,
+            vehiclePlate: vehicleById.get(finding.vehicleId)?.plateNumber ?? finding.vehicleId,
+            severity: evidence.referralEpisodes12m >= 3 ? 'HIGH' : 'MEDIUM',
+            alertType: 'FAILED_CHECKLIST',
+            maintenanceTitle: finding.label,
+            message: `${finding.label} has an unresolved failed inspection finding.`,
+            recommendedAction: 'Review the inspection note and arrange repair follow-up, then verify the item on a later inspection.',
+            dueDate: null,
+            generatedAt,
+          });
+        }
+        for (const evidence of maintenanceEvidence) {
+          const referralSummaries = JSON.parse(evidence.referralsJson) as Array<Record<string, any>>;
+          for (const referral of referralSummaries.filter((item) => item.open)) {
+            alerts.push({
+              alertId: `REPAIR_REFERRAL:${referral.id}`,
+              vehicleId: evidence.vehicleId,
+              scheduleId: String(referral.scheduleId ?? ''),
+              checklistItemId: referral.items?.[0]?.itemId ?? null,
+              findingNote: referral.items?.[0]?.note ?? null,
+              referralId: String(referral.id),
+              referralStatus: String(referral.repairStatus ?? referral.status),
+              recurrenceCount: evidence.referralEpisodes12m,
+              vehiclePlate: vehicleById.get(evidence.vehicleId)?.plateNumber ?? evidence.vehicleId,
+              severity: evidence.referralEpisodes12m >= 3 ? 'HIGH' : 'MEDIUM',
+              alertType: 'REPAIR_REFERRAL',
+              maintenanceTitle: String(referral.ticket ?? 'Inspection repair referral'),
+              message: `Repair referral ${referral.ticket ?? referral.id} is awaiting repair closure and passing reinspection.`,
+              recommendedAction: 'Check the repair handoff status and schedule a verification inspection after repair.',
+              dueDate: null,
+              generatedAt,
+            });
+          }
+          if (evidence.referralEpisodes12m >= 2 || evidence.recurringItemIds.length > 0) {
+            alerts.push({
+              alertId: `REPEAT_REPAIR:${evidence.vehicleId}:${generatedAt.toISOString().slice(0, 10)}`,
+              vehicleId: evidence.vehicleId,
+              scheduleId: '',
+              checklistItemId: evidence.recurringItemIds[0] ?? null,
+              findingNote: null,
+              referralId: null,
+              referralStatus: null,
+              recurrenceCount: evidence.referralEpisodes12m,
+              vehiclePlate: vehicleById.get(evidence.vehicleId)?.plateNumber ?? evidence.vehicleId,
+              severity: evidence.referralEpisodes12m >= 3 ? 'HIGH' : 'MEDIUM',
+              alertType: 'REPEAT_REPAIR',
+              maintenanceTitle: 'Repeat repair referrals',
+              message: `${evidence.referralEpisodes12m} resolved-then-referred repair episode(s) were recorded in the last 12 months.${evidence.recurringItemIds.length ? ` Repeated checklist item: ${evidence.recurringItemIds.join(', ')}.` : ''}`,
+              recommendedAction: 'Review the repair history for recurring causes and confirm the repair and inspection process addressed them.',
+              dueDate: null,
+              generatedAt,
+            });
+          }
+        }
+
         const activeVehicleCount = vehicleKpis.filter(
           (vehicle) => vehicle.activeSchedules > 0,
         ).length;
@@ -991,6 +1233,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
         const sourceUpdatedDates = [
           ...vehicles.map((vehicle) => vehicle.updatedAt),
           ...schedules.map((schedule) => schedule.updatedAt),
+          ...referrals.map((referral) => referral.updatedAt),
         ];
 
         const totalCostSum = Array.from(scheduleCost.values()).reduce(
@@ -1000,6 +1243,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
         const sourceRevision = createAnalyticsSourceRevision(
           vehicles,
           schedules,
+          referrals,
         );
 
         const preparedAnalytics: PreparedAnalyticsRows = {
@@ -1055,6 +1299,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           statusSummary,
           monthlyTrends,
           vehicleKpis,
+          maintenanceEvidence,
           alerts,
         };
 

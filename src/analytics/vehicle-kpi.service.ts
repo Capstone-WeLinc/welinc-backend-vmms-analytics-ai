@@ -5,9 +5,10 @@ import { DuckDbDataMartService } from './duckdb-datamart.service';
 type DataMartRow = Record<string, unknown>;
 
 type VehicleRiskFactors = {
-  overdueSchedules: { value: number; points: number; maximumPoints: 70 };
-  otherActiveSchedules: { value: number; points: number; maximumPoints: 15 };
-  completionGap: { value: number; points: number; maximumPoints: 15 };
+  scheduleHealth: { value: string; points: number; maximumPoints: 50 };
+  unresolvedChecklistFindings: { value: number; points: number; maximumPoints: 25 };
+  openRepairFollowUp: { value: number; points: number; maximumPoints: 10 };
+  referralRecurrence: { value: number; recurringItemIds: string[]; points: number; maximumPoints: 15 };
 };
 
 type RoadworthinessOutlook = 'LOW_RISK' | 'REVIEW' | 'HOLD' | 'NOT_ASSESSED';
@@ -24,20 +25,23 @@ export class VehicleKpiService {
     const completion = Math.min(100, Math.max(0, this.toNumber(vehicle.completionRate)));
     const completionGap = totalSchedules > 0 ? 100 - completion : 0;
 
+    const unresolved = Math.max(0, this.toNumber(vehicle.unresolvedFindings));
+    const openRepair = Math.max(0, this.toNumber(vehicle.openRepairFollowUps));
+    const episodes = Math.max(0, this.toNumber(vehicle.referralEpisodes12m));
+    const recurringItemIds = this.parseStringArray(vehicle.recurringItemIds);
+    const recurrencePoints = episodes <= 1 ? 0 : episodes === 2 ? 5 : episodes === 3 ? 10 : 15;
     return {
-      overdueSchedules: {
-        value: overdue,
-        points: Math.min(overdue * 35, 70),
-        maximumPoints: 70,
+      scheduleHealth: {
+        value: `${overdue} overdue, ${otherActive} other active, ${round(completionGap, 1)}% completion gap`,
+        points: Math.min(overdue * 15, 30) + Math.min(otherActive * 5, 10) + Math.min(Math.round(completionGap * 0.1), 10),
+        maximumPoints: 50,
       },
-      otherActiveSchedules: {
-        value: otherActive,
-        points: Math.min(otherActive * 5, 15),
-        maximumPoints: 15,
-      },
-      completionGap: {
-        value: completionGap,
-        points: Math.min(Math.round(completionGap * 0.15), 15),
+      unresolvedChecklistFindings: { value: unresolved, points: Math.min(unresolved * 5, 25), maximumPoints: 25 },
+      openRepairFollowUp: { value: openRepair > 0 ? 1 : 0, points: openRepair > 0 ? 10 : 0, maximumPoints: 10 },
+      referralRecurrence: {
+        value: episodes,
+        recurringItemIds,
+        points: Math.min(15, recurrencePoints + (recurringItemIds.length > 0 ? 5 : 0)),
         maximumPoints: 15,
       },
     };
@@ -48,9 +52,10 @@ export class VehicleKpiService {
     const factors = this.calculateRiskFactors(vehicle);
     return Math.min(
       100,
-      factors.overdueSchedules.points +
-        factors.otherActiveSchedules.points +
-        factors.completionGap.points,
+      factors.scheduleHealth.points +
+        factors.unresolvedChecklistFindings.points +
+        factors.openRepairFollowUp.points +
+        factors.referralRecurrence.points,
     );
   }
 
@@ -61,9 +66,10 @@ export class VehicleKpiService {
     return 'LOW';
   }
 
-  getRoadworthinessOutlook(totalSchedules: number, score: number | null): RoadworthinessOutlook {
+  getRoadworthinessOutlook(totalSchedules: number, score: number | null, vehicle: any = {}): RoadworthinessOutlook {
     if (totalSchedules <= 0 || score === null) return 'NOT_ASSESSED';
     if (score > 70) return 'HOLD';
+    if (this.toNumber(vehicle.unresolvedFindings) > 0 || this.toNumber(vehicle.openRepairFollowUps) > 0) return 'REVIEW';
     if (score >= 40) return 'REVIEW';
     return 'LOW_RISK';
   }
@@ -126,8 +132,15 @@ export class VehicleKpiService {
               completedSchedules, overdueSchedules, dueWithin7Days,
               maintenanceCost, completionRate,
               CAST(latestMaintenanceDate AS VARCHAR) AS latestMaintenanceDate,
-              CAST(nextDueDate AS VARCHAR) AS nextDueDate, riskLevel
-       FROM vehicle_maintenance_kpi
+              CAST(nextDueDate AS VARCHAR) AS nextDueDate, riskLevel,
+              COALESCE(e.unresolvedFindings, 0) AS unresolvedFindings,
+              COALESCE(e.openRepairFollowUps, 0) AS openRepairFollowUps,
+              COALESCE(e.referralEpisodes12m, 0) AS referralEpisodes12m,
+              COALESCE(e.recurringItemIds, '[]') AS recurringItemIds,
+              COALESCE(e.findingsJson, '[]') AS findingsJson,
+              COALESCE(e.referralsJson, '[]') AS referralsJson
+       FROM vehicle_maintenance_kpi k
+       LEFT JOIN vehicle_maintenance_evidence e ON e.vehicleId = k.vehicleId
        ORDER BY CASE riskLevel WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END,
                 plateNumber`,
     );
@@ -144,6 +157,7 @@ export class VehicleKpiService {
         roadworthinessOutlook: this.getRoadworthinessOutlook(
           this.toNumber(vehicle.totalSchedules),
           riskScore,
+          vehicle,
         ),
       };
       return {
@@ -165,15 +179,22 @@ export class VehicleKpiService {
 
   async getAlerts(snapshotMetadata: any) {
     const alerts = await this.dataMartService.query(
-      `SELECT a.alertId, a.scheduleId, a.vehiclePlate, a.severity, a.alertType,
+      `SELECT a.alertId, a.vehicleId, a.scheduleId, a.checklistItemId, a.findingNote,
+              a.referralId, a.referralStatus, a.recurrenceCount,
+              a.vehiclePlate, a.severity, a.alertType,
               a.maintenanceTitle, a.message, a.recommendedAction,
               CAST(a.dueDate AS VARCHAR) AS dueDate,
               CAST(a.generatedAt AS VARCHAR) AS generatedAt,
               k.totalSchedules, k.activeSchedules, k.completedSchedules, k.overdueSchedules,
               k.dueWithin7Days, k.completionRate, CAST(k.nextDueDate AS VARCHAR) AS nextDueDate,
-              k.vehicleStatus, k.riskLevel as rawRiskLevel
+              k.vehicleStatus, k.riskLevel as rawRiskLevel,
+              COALESCE(e.unresolvedFindings, 0) AS unresolvedFindings,
+              COALESCE(e.openRepairFollowUps, 0) AS openRepairFollowUps,
+              COALESCE(e.referralEpisodes12m, 0) AS referralEpisodes12m,
+              COALESCE(e.recurringItemIds, '[]') AS recurringItemIds
        FROM maintenance_alerts a
-       LEFT JOIN vehicle_maintenance_kpi k ON a.vehiclePlate = k.plateNumber
+       LEFT JOIN vehicle_maintenance_kpi k ON a.vehicleId = k.vehicleId
+       LEFT JOIN vehicle_maintenance_evidence e ON e.vehicleId = k.vehicleId
        ORDER BY a.dueDate NULLS LAST, a.vehiclePlate`,
     );
     
@@ -183,6 +204,10 @@ export class VehicleKpiService {
         overdueSchedules: alert.overdueSchedules ?? 0,
         activeSchedules: alert.activeSchedules ?? 0,
         completionRate: alert.completionRate ?? 100,
+        unresolvedFindings: alert.unresolvedFindings ?? 0,
+        openRepairFollowUps: alert.openRepairFollowUps ?? 0,
+        referralEpisodes12m: alert.referralEpisodes12m ?? 0,
+        recurringItemIds: alert.recurringItemIds ?? '[]',
         nextDueDate: alert.nextDueDate,
         vehicleStatus: alert.vehicleStatus
       };
@@ -219,4 +244,18 @@ export class VehicleKpiService {
     }
     return 0;
   }
+
+  private parseStringArray(value: unknown): string[] {
+    try {
+      const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+function round(value: number, decimals = 1): number {
+  const factor = 10 ** decimals;
+  return Math.round((value + Number.EPSILON) * factor) / factor;
 }
