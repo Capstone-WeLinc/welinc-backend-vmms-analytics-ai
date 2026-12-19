@@ -368,6 +368,14 @@ async function insertBatches<T>(
   for (let start = 0; start < rows.length; start += batchSize) {
     const batch = rows.slice(start, start + batchSize);
     const values = batch.flatMap(valuesFor);
+    const undefinedValueIndex = values.findIndex((value) => value === undefined);
+    if (undefinedValueIndex !== -1) {
+      const rowIndex = Math.floor(undefinedValueIndex / columns.length);
+      const columnIndex = undefinedValueIndex % columns.length;
+      throw new Error(
+        `Cannot insert undefined value into ${table}.${columns[columnIndex]} (row ${start + rowIndex}).`,
+      );
+    }
     await connection.run(
       `INSERT INTO ${table} (${columns.join(', ')}) VALUES ${placeholders(batch.length, columns.length, timestampIndexes)}`,
       values,
