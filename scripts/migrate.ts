@@ -462,7 +462,13 @@ async function main(): Promise<void> {
           return [
             {
               alertId: `OVERDUE:${schedule.id}`,
+              vehicleId: schedule.vehicleId,
               scheduleId: schedule.id,
+              checklistItemId: null,
+              findingNote: null,
+              referralId: null,
+              referralStatus: null,
+              recurrenceCount: 0,
               vehiclePlate: vehicleById.get(schedule.vehicleId)?.plateNumber ?? schedule.vehicleId,
               severity: 'HIGH' as const,
               alertType: 'OVERDUE_MAINTENANCE' as const,
@@ -479,7 +485,13 @@ async function main(): Promise<void> {
           return [
             {
               alertId: `DUE_SOON:${schedule.id}`,
+              vehicleId: schedule.vehicleId,
               scheduleId: schedule.id,
+              checklistItemId: null,
+              findingNote: null,
+              referralId: null,
+              referralStatus: null,
+              recurrenceCount: 0,
               vehiclePlate: vehicleById.get(schedule.vehicleId)?.plateNumber ?? schedule.vehicleId,
               severity: 'MEDIUM' as const,
               alertType: 'DUE_SOON' as const,
