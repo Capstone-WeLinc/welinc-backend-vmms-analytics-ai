@@ -572,6 +572,15 @@ async function main(): Promise<void> {
       statusSummary,
       monthlyTrends,
       vehicleKpis,
+      maintenanceEvidence: vehicles.map((vehicle) => ({
+        vehicleId: vehicle.id,
+        unresolvedFindings: 0,
+        openRepairFollowUps: 0,
+        referralEpisodes12m: 0,
+        recurringItemIds: [],
+        findingsJson: '[]',
+        referralsJson: '[]',
+      })),
       alerts,
     };
 
