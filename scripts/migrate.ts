@@ -189,6 +189,26 @@ async function applyInfrastructureMigrations(): Promise<void> {
       await client.query(await readFile(join(migrationsDirectory, file), 'utf8'));
       await client.query('INSERT INTO public.vmms_analytics_schema_migrations (id) VALUES ($1)', [migrationId]);
     }
+    const embeddingsTable = await client.query<{ present: boolean }>(
+      `SELECT to_regclass('public.maintenance_embeddings') IS NOT NULL AS present`,
+    );
+    if (!embeddingsTable.rows[0]?.present) {
+      console.warn(
+        'maintenance_embeddings is missing despite migration history; repairing it from the idempotent hosting migrations.',
+      );
+      for (const migrationId of [
+        '0001-hosting-infrastructure',
+        '0002-semantic-index-checkpoints',
+      ]) {
+        const file = `${migrationId}.sql`;
+        if (!migrations.includes(file)) {
+          throw new Error(`Required repair migration is missing: ${file}`);
+        }
+        await client.query(
+          await readFile(join(migrationsDirectory, file), 'utf8'),
+        );
+      }
+    }
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

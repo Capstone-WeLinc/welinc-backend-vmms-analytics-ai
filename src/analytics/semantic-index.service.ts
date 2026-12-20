@@ -83,7 +83,7 @@ export class SemanticIndexService {
         contentHash: string;
       }>>`
         SELECT "scheduleId", "templateId", "sourceType", "model", "content_hash" AS "contentHash"
-        FROM "maintenance_embeddings"
+        FROM public."maintenance_embeddings"
       `;
       const currentModel = embeddingModel();
       const bySource = new Map(existing.map((row) => [
@@ -169,7 +169,7 @@ export class SemanticIndexService {
     const hash = embeddingContentHash(source.content);
     if (source.sourceType === SOURCE_TYPES.schedule) {
       await tx.$executeRaw`
-        INSERT INTO "maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash")
+        INSERT INTO public."maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash")
         VALUES (${randomUUID()}::uuid, ${source.scheduleId}::uuid, NULL, ${source.sourceType}, ${source.content}, ${literal}::vector, ${model}, ${hash})
         ON CONFLICT ("scheduleId") WHERE "scheduleId" IS NOT NULL DO UPDATE SET
           "content" = EXCLUDED."content", "embedding" = EXCLUDED."embedding",
@@ -177,7 +177,7 @@ export class SemanticIndexService {
       `;
     } else {
       await tx.$executeRaw`
-        INSERT INTO "maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash")
+        INSERT INTO public."maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash")
         VALUES (${randomUUID()}::uuid, NULL, ${source.templateId}::uuid, ${source.sourceType}, ${source.content}, ${literal}::vector, ${model}, ${hash})
         ON CONFLICT ("templateId") WHERE "templateId" IS NOT NULL DO UPDATE SET
           "content" = EXCLUDED."content", "embedding" = EXCLUDED."embedding",
@@ -190,7 +190,7 @@ export class SemanticIndexService {
     tx: Prisma.TransactionClient,
   ): Promise<void> {
     await tx.$executeRaw`
-      DELETE FROM "maintenance_embeddings" e
+      DELETE FROM public."maintenance_embeddings" e
       WHERE (e."sourceType" = ${SOURCE_TYPES.schedule} AND NOT EXISTS (
         SELECT 1 FROM maintenance_schedules s WHERE s.id = e."scheduleId" AND s.deleted_at IS NULL
       )) OR (e."sourceType" = ${SOURCE_TYPES.template} AND NOT EXISTS (
@@ -210,7 +210,7 @@ export class SemanticIndexService {
       prisma.$queryRaw<SearchSource[]>`
         SELECT "scheduleId" AS id, "scheduleId", "templateId", "sourceType",
           (1 - ("embedding" <=> ${vector}::vector))::float8 AS score
-        FROM "maintenance_embeddings"
+        FROM public."maintenance_embeddings"
         WHERE "sourceType" = ${SOURCE_TYPES.schedule} AND "model" = ${embeddingModel()}
           AND 1 - ("embedding" <=> ${vector}::vector) >= ${SEARCH_SIMILARITY_FLOOR}
         ORDER BY "embedding" <=> ${vector}::vector LIMIT ${take}
@@ -218,7 +218,7 @@ export class SemanticIndexService {
       prisma.$queryRaw<SearchSource[]>`
         SELECT "templateId" AS id, "scheduleId", "templateId", "sourceType",
           (1 - ("embedding" <=> ${vector}::vector))::float8 AS score
-        FROM "maintenance_embeddings"
+        FROM public."maintenance_embeddings"
         WHERE "sourceType" = ${SOURCE_TYPES.template} AND "model" = ${embeddingModel()}
           AND 1 - ("embedding" <=> ${vector}::vector) >= ${SEARCH_SIMILARITY_FLOOR}
         ORDER BY "embedding" <=> ${vector}::vector LIMIT ${take}
