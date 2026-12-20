@@ -365,6 +365,11 @@ async function insertBatches<T>(
   timestampIndexes: ReadonlySet<number>,
   batchSize = 500,
 ): Promise<void> {
+  if (!Array.isArray(rows)) {
+    throw new Error(
+      `Expected ${table} rows to be an array; received ${rows === undefined ? 'undefined' : typeof rows}.`,
+    );
+  }
   for (let start = 0; start < rows.length; start += batchSize) {
     const batch = rows.slice(start, start + batchSize);
     const values = batch.flatMap(valuesFor);
