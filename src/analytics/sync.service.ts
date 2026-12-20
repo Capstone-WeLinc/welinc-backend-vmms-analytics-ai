@@ -613,7 +613,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           }>
         >`
           SELECT "scheduleId", "templateId", "sourceType", "model"
-          FROM "maintenance_embeddings"
+          FROM public."maintenance_embeddings"
         `,
         this.prisma!.$queryRaw<Array<{ available: boolean }>>`
           SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS available

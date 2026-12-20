@@ -259,7 +259,7 @@ async function main(): Promise<void> {
         }>
       >`
         SELECT "scheduleId", "templateId", "sourceType"
-        FROM "maintenance_embeddings"
+        FROM public."maintenance_embeddings"
       `,
       embeddingCount(prisma),
     ]);

@@ -56,7 +56,7 @@ export async function replaceEmbeddings(
   const model = embeddingModel();
 
   await prisma.$transaction(async (tx) => {
-    await tx.$executeRawUnsafe('DELETE FROM "maintenance_embeddings"');
+    await tx.$executeRawUnsafe('DELETE FROM public."maintenance_embeddings"');
     const batchSize = 50;
     for (let start = 0; start < sources.length; start += batchSize) {
       const sourceBatch = sources.slice(start, start + batchSize);
@@ -77,7 +77,7 @@ export async function replaceEmbeddings(
         return `($${offset + 1}::uuid, $${offset + 2}::uuid, $${offset + 3}::uuid, $${offset + 4}, $${offset + 5}, $${offset + 6}${castType}, $${offset + 7}, $${offset + 8})`;
       });
       await tx.$executeRawUnsafe(
-        `INSERT INTO "maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash") VALUES ${rows.join(', ')}`,
+        `INSERT INTO public."maintenance_embeddings" ("id", "scheduleId", "templateId", "sourceType", "content", "embedding", "model", "content_hash") VALUES ${rows.join(', ')}`,
         ...values,
       );
     }
@@ -86,7 +86,7 @@ export async function replaceEmbeddings(
 
 export async function embeddingCount(prisma: PrismaClient): Promise<number> {
   const rows = await prisma.$queryRaw<Array<{ count: bigint }>>`
-    SELECT COUNT(*)::bigint AS count FROM "maintenance_embeddings"
+    SELECT COUNT(*)::bigint AS count FROM public."maintenance_embeddings"
   `;
   return Number(rows[0]?.count ?? 0);
 }
