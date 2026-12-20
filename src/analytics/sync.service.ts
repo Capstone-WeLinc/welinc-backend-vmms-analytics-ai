@@ -756,16 +756,42 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           }),
         ]);
 
-      const referrals = await this.prisma.$queryRawUnsafe<RepairReferral[]>(`
-        SELECT id::text AS "id", vehicle_id::text AS "vehicleId",
-               maintenance_schedule_id::text AS "maintenanceScheduleId",
-               status::text AS "status", request_payload AS "requestPayload",
-               repair_ticket_number AS "repairTicketNumber",
-               repair_status AS "repairStatus", created_at AS "createdAt",
-               updated_at AS "updatedAt"
-        FROM vmms_repair_referrals
-        WHERE source = 'INSPECTION'
+      const referralColumns = await this.prisma.$queryRawUnsafe<
+        Array<{ columnName: string }>
+      >(`
+        SELECT column_name AS "columnName"
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'vmms_repair_referrals'
       `);
+      const referralColumnNames = new Set(
+        referralColumns.map((column) => column.columnName),
+      );
+      let referrals: RepairReferral[] = [];
+      if (referralColumnNames.size === 0) {
+        this.logger.warn(
+          'VMMS repair referral table is unavailable; syncing analytics without referral signals.',
+        );
+      } else {
+        const sourceFilter = referralColumnNames.has('source')
+          ? "WHERE source = 'INSPECTION'"
+          : '';
+        if (!sourceFilter) {
+          this.logger.warn(
+            'VMMS repair referral source column is unavailable; treating existing referrals as inspection referrals for this sync.',
+          );
+        }
+        referrals = await this.prisma.$queryRawUnsafe<RepairReferral[]>(`
+          SELECT id::text AS "id", vehicle_id::text AS "vehicleId",
+                 maintenance_schedule_id::text AS "maintenanceScheduleId",
+                 status::text AS "status", request_payload AS "requestPayload",
+                 repair_ticket_number AS "repairTicketNumber",
+                 repair_status AS "repairStatus", created_at AS "createdAt",
+                 updated_at AS "updatedAt"
+          FROM vmms_repair_referrals
+          ${sourceFilter}
+        `);
+      }
 
 
         type VehicleRecord = (typeof vehicles)[number];
