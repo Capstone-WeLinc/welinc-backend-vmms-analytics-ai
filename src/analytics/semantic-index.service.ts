@@ -4,6 +4,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import {
   embeddingContentHash,
   embeddingModel,
+  GeminiEmbeddingsApiError,
   generateEmbeddings,
   vectorLiteral,
 } from './gemini-embeddings';
@@ -74,11 +75,14 @@ export class SemanticIndexService {
       this.embeddingFailures = Math.min(this.embeddingFailures + 1, 10);
       const message = error instanceof Error ? error.message : String(error);
       const quotaFailure = /\b429\b|quota|RESOURCE_EXHAUSTED/i.test(message);
-      const baseDelay = quotaFailure ? 6 * 60 * 60 * 1000 : 30 * 60 * 1000;
+      const retryAfter = error instanceof GeminiEmbeddingsApiError
+        ? error.retryAfterMs
+        : null;
+      const baseDelay = quotaFailure ? 60_000 : 30 * 60 * 1000;
       const maximumDelay = quotaFailure ? 24 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
-      const delay = Math.min(
+      const delay = retryAfter ?? Math.min(
         maximumDelay,
-        baseDelay * 2 ** Math.min(this.embeddingFailures - 1, 5),
+        baseDelay * 2 ** Math.min(this.embeddingFailures - 1, 10),
       );
       this.embeddingCoolingUntil = Date.now() + delay;
       throw error;

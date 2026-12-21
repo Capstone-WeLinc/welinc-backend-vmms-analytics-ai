@@ -22,6 +22,8 @@ ENV PORT=3011
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --from=production-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/package.json ./package.json
+RUN mkdir -p /app/database && chown node:node /app/database
+ENV DUCKDB_PATH=/app/database/vmms_datamart.duckdb
 EXPOSE 3011
 USER node
 CMD ["node", "dist/main.js"]
