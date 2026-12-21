@@ -41,7 +41,9 @@ export class SemanticIndexService {
   }
 
   get configured(): boolean {
-    return Boolean(process.env['GEMINI_API_KEY']?.trim());
+    const explicitlyDisabled =
+      process.env['SEMANTIC_INDEX_ENABLED']?.trim().toLowerCase() === 'false';
+    return !explicitlyDisabled && Boolean(process.env['GEMINI_API_KEY']?.trim());
   }
 
   private async hasVectorExtension(): Promise<boolean> {
