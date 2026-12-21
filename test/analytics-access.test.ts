@@ -31,7 +31,7 @@ const detail = {
 const methods = ['getHealth', 'getOverview', 'getPredictiveForecast', 'getAnomalies',
   'getExpandedTrends', 'getVehicleKpis', 'getAiInsights', 'getAlerts', 'getReport',
   'getWorkOrderSummary', 'getMechanicWorkload', 'getWorkOrderAiInsights',
-  'getScheduleWorkOrders', 'searchMaintenanceSchedules'];
+  'getScheduleWorkOrders', 'searchMaintenanceSchedules', 'retryFailedAiInsight'];
 const analytics: Record<string, () => unknown> = Object.fromEntries(methods.map((name) => [name, () => {
   businessCalls++;
   return { status: 'ok' };
@@ -146,6 +146,12 @@ test('analytics HTTP authorization and response boundaries', async (t) => {
         for (const role of ['OPERATIONS', 'MECHANIC', 'CHIEF_MECHANIC']) await denied(path, role, 403, 'POST');
         assert.equal((await request(path, 'ADMIN', 'POST')).status, 201);
       }
+    });
+    await t.test('AI insight retry is available to management roles only', async () => {
+      const path = '/analytics/insights/retry';
+      await denied(path, undefined, 401, 'POST');
+      for (const role of ['MECHANIC', 'CHIEF_MECHANIC']) await denied(path, role, 403, 'POST');
+      for (const role of ['ADMIN', 'OPERATIONS']) assert.equal((await request(path, role, 'POST')).status, 201);
     });
     const detailRoutes = [
       ['/analytics/workorders/item/', '', 'GET'],

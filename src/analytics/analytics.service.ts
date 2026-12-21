@@ -55,6 +55,7 @@ export interface AnalyticsInsightJobStatusResponse {
     | 'queued'
     | 'generating'
     | 'failed'
+    | 'completed'
     | 'waiting'
     | 'blocked';
   canRetry: boolean;
@@ -689,9 +690,11 @@ Format:
           ? 'queued'
           : job.status === 'RUNNING'
             ? 'generating'
-            : job.status === 'FAILED' || job.status === 'COMPLETED'
+            : job.status === 'FAILED'
               ? 'failed'
-              : 'waiting';
+              : job.status === 'COMPLETED'
+                ? 'completed'
+                : 'waiting';
     }
 
     return {
