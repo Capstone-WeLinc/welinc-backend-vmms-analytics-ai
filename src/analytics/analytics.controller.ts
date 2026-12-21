@@ -85,6 +85,15 @@ export class AnalyticsController {
     );
   }
 
+  @AnalyticsAccess('admin')
+  @Post('insights/retry')
+  async retryAiInsight() {
+    const dataHealth = await this.syncService.getDataHealth();
+    return this.analyticsService.retryFailedAiInsight(
+      dataHealth.state === 'current',
+    );
+  }
+
   @Get('alerts')
   getAlerts() {
     return this.analyticsService.getAlerts();

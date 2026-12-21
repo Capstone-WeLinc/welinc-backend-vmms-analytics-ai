@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { DuckDBConnection } from '@duckdb/node-api';
 import { DuckDbDataMartService } from './duckdb-datamart.service';
 import { GeminiAiService } from './gemini-ai.service';
@@ -57,6 +57,7 @@ export interface AnalyticsInsightJobStatusResponse {
     | 'failed'
     | 'waiting'
     | 'blocked';
+  canRetry: boolean;
   hasSavedInsight: boolean;
   hasCurrentInsight: boolean;
   queuedAt: string | null;
@@ -79,6 +80,7 @@ export class AnalyticsService implements OnModuleDestroy {
     promise: Promise<AnalyticsInsightsResponse>;
   } | null = null;
   private isProcessingAiInsightJob = false;
+  private isRetryingAiInsightJob = false;
 
   constructor(
     private readonly dataMartService: DuckDbDataMartService,
@@ -523,6 +525,61 @@ Format:
     });
   }
 
+  async retryFailedAiInsight(dataIsCurrent: boolean): Promise<AnalyticsInsightJobStatusResponse> {
+    if (this.isRetryingAiInsightJob) {
+      throw new ConflictException('An AI report retry is already being queued.');
+    }
+    this.isRetryingAiInsightJob = true;
+    try {
+      if (!dataIsCurrent) {
+        throw new ConflictException('AI report retry requires current validated analytics data.');
+      }
+
+      const overview = await this.getOverview();
+      if (overview.dataSource.isStale) {
+        throw new ConflictException('AI report retry requires current validated analytics data.');
+      }
+      const sourceRevision = this.insightSourceRevision(overview);
+      const [cached, job] = await Promise.all([
+        this.readStoredAiInsight(),
+        this.readStoredAiInsightJob(),
+      ]);
+      if (cached?.sourceRevision === sourceRevision) {
+        throw new ConflictException('A current AI report already exists for this data revision.');
+      }
+      if (job?.sourceRevision !== sourceRevision || job.status !== 'FAILED') {
+        throw new ConflictException('Only a failed job for the current data revision can be retried.');
+      }
+
+      const queuedAt = new Date();
+      const runAfter = new Date(queuedAt.getTime() + AI_INSIGHT_DEBOUNCE_MS);
+      await this.withDataMart(async (connection) => {
+        await connection.run(
+          `UPDATE analytics_ai_insight_jobs
+           SET status = 'PENDING',
+               queuedAt = CAST($2 AS TIMESTAMPTZ),
+               runAfter = CAST($3 AS TIMESTAMPTZ),
+               startedAt = NULL,
+               finishedAt = NULL,
+               errorMessage = NULL
+           WHERE jobKey = 'latest'
+             AND sourceRevision = $1
+             AND status = 'FAILED'`,
+          [sourceRevision, queuedAt.toISOString(), runAfter.toISOString()],
+        );
+        await connection.run(
+          `DELETE FROM analytics_ai_insight_attempt_history
+           WHERE sourceRevision = $1`,
+          [sourceRevision],
+        );
+      });
+
+      return this.getAiInsightJobStatus(true);
+    } finally {
+      this.isRetryingAiInsightJob = false;
+    }
+  }
+
   async processAiInsightQueue(dataIsCurrent: boolean): Promise<void> {
     if (this.isProcessingAiInsightJob) return;
     this.isProcessingAiInsightJob = true;
@@ -602,6 +659,7 @@ Format:
     if (!dataIsCurrent) {
       return {
         state: 'blocked',
+        canRetry: false,
         hasSavedInsight: cached !== null,
         hasCurrentInsight: false,
         queuedAt: job?.queuedAt ?? null,
@@ -638,6 +696,11 @@ Format:
 
     return {
       state,
+      canRetry:
+        analyticsIsCurrent &&
+        !hasCurrentInsight &&
+        job?.sourceRevision === currentRevision &&
+        job.status === 'FAILED',
       hasSavedInsight: cached !== null,
       hasCurrentInsight,
       queuedAt: job?.queuedAt ?? null,
