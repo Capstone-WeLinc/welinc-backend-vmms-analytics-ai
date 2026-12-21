@@ -262,6 +262,8 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
   private debounceTimer: NodeJS.Timeout | null = null;
   private embeddingTimer: NodeJS.Timeout | null = null;
   private isSyncing = false;
+  private syncFallbackIntervalMs = 30_000;
+  private consecutiveSyncFailures = 0;
 
   constructor(
     private readonly analyticsService: AnalyticsService,
@@ -276,7 +278,20 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    this.pool = new pg.Pool({ connectionString, max: Math.max(1, dbPoolLimit() - 1), connectionTimeoutMillis: 2000, query_timeout: 2000 });
+    const connectionTimeoutMillis = positiveNumber(
+      process.env['DB_CONNECTION_TIMEOUT_MS'],
+      10_000,
+    );
+    const queryTimeoutMillis = positiveNumber(
+      process.env['DB_QUERY_TIMEOUT_MS'],
+      15_000,
+    );
+    this.pool = new pg.Pool({
+      connectionString,
+      max: Math.max(1, dbPoolLimit() - 1),
+      connectionTimeoutMillis,
+      query_timeout: queryTimeoutMillis,
+    });
     this.prisma = new PrismaClient({ adapter: new PrismaPg(this.pool) });
     this.semanticIndexService.setPrismaClient(this.prisma);
 
@@ -284,24 +299,27 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
     const syncOnStartup = process.env['SYNC_ON_STARTUP'] !== 'false';
     if (syncOnStartup) {
       this.logger.log('Running initial PostgreSQL -> DuckDB sync...');
-      await this.syncNow().catch((err) =>
-        this.logger.error('Startup sync failed:', err),
-      );
+      try {
+        await this.syncNow();
+      } catch (err) {
+        this.consecutiveSyncFailures = 1;
+        this.logger.error('Startup sync failed:', err);
+      }
     }
 
     // Schedule fallback periodic sync (5 seconds for real-time responsiveness)
     const fallbackSeconds = Number(
       process.env['SYNC_FALLBACK_INTERVAL_SECONDS'] ?? 5,
     );
-    const intervalMs =
+    this.syncFallbackIntervalMs =
       (Number.isFinite(fallbackSeconds) && fallbackSeconds > 0
         ? fallbackSeconds
         : 5) * 1000;
-    this.intervalTimer = setInterval(() => {
-      this.syncNow().catch((err) =>
-        this.logger.error('Periodic sync failed:', err),
-      );
-    }, intervalMs);
+    this.schedulePeriodicSync(
+      this.consecutiveSyncFailures > 0
+        ? this.periodicSyncRetryDelay()
+        : this.syncFallbackIntervalMs,
+    );
 
     // Setup PostgreSQL LISTEN/NOTIFY for real-time updates
     if (dbPoolLimit() > 1) this.setupListenNotify(connectionString);
@@ -317,7 +335,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (this.intervalTimer) clearInterval(this.intervalTimer);
+    if (this.intervalTimer) clearTimeout(this.intervalTimer);
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     if (this.embeddingTimer) clearInterval(this.embeddingTimer);
 
@@ -338,7 +356,13 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
 
   private setupListenNotify(connectionString: string): void {
     try {
-      this.listenClient = new pg.Client({ connectionString });
+      this.listenClient = new pg.Client({
+        connectionString,
+        connectionTimeoutMillis: positiveNumber(
+          process.env['DB_CONNECTION_TIMEOUT_MS'],
+          10_000,
+        ),
+      });
       this.listenClient.connect(async (err) => {
         if (err) {
           this.logger.warn(
@@ -366,6 +390,37 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (err) {
       this.logger.warn(`Could not set up LISTEN/NOTIFY: ${err}`);
+    }
+  }
+
+  private periodicSyncRetryDelay(): number {
+    const baseDelay = Math.max(this.syncFallbackIntervalMs, 30_000);
+    return Math.min(
+      5 * 60_000,
+      baseDelay * 2 ** Math.min(this.consecutiveSyncFailures - 1, 4),
+    );
+  }
+
+  private schedulePeriodicSync(delayMs: number): void {
+    if (this.intervalTimer) clearTimeout(this.intervalTimer);
+    this.intervalTimer = setTimeout(() => {
+      this.intervalTimer = null;
+      void this.runPeriodicSync();
+    }, delayMs);
+  }
+
+  private async runPeriodicSync(): Promise<void> {
+    try {
+      await this.syncNow();
+      this.consecutiveSyncFailures = 0;
+      this.schedulePeriodicSync(this.syncFallbackIntervalMs);
+    } catch {
+      this.consecutiveSyncFailures = Math.min(this.consecutiveSyncFailures + 1, 10);
+      const retryDelay = this.periodicSyncRetryDelay();
+      this.logger.warn(
+        `Periodic sync failed; retrying in ${Math.ceil(retryDelay / 1000)} seconds.`,
+      );
+      this.schedulePeriodicSync(retryDelay);
     }
   }
 
@@ -713,7 +768,18 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
       if (!connectionString) {
         throw new Error('DATABASE_URL is not configured.');
       }
-      this.pool = new pg.Pool({ connectionString, max: Math.max(1, dbPoolLimit() - 1), connectionTimeoutMillis: 2000, query_timeout: 2000 });
+      this.pool = new pg.Pool({
+        connectionString,
+        max: Math.max(1, dbPoolLimit() - 1),
+        connectionTimeoutMillis: positiveNumber(
+          process.env['DB_CONNECTION_TIMEOUT_MS'],
+          10_000,
+        ),
+        query_timeout: positiveNumber(
+          process.env['DB_QUERY_TIMEOUT_MS'],
+          15_000,
+        ),
+      });
       this.prisma = new PrismaClient({ adapter: new PrismaPg(this.pool) });
       this.semanticIndexService.setPrismaClient(this.prisma);
     }
