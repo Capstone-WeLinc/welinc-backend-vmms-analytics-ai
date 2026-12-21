@@ -85,7 +85,7 @@ export class AnalyticsController {
     );
   }
 
-  @AnalyticsAccess('admin')
+  @AnalyticsAccess('fleet')
   @Post('insights/retry')
   async retryAiInsight() {
     const dataHealth = await this.syncService.getDataHealth();
