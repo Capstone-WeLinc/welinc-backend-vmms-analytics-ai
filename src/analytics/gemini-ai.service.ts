@@ -31,54 +31,12 @@ export class GeminiAiService {
 
   async generateGeminiText(prompt: string, maxTokens = 350): Promise<string> {
     const { apiKey, apiBaseUrl, model } = this.getGeminiConfig();
-    // Prioritize high-quota Flash Lite models (15 RPM / 500 RPD) over rate-limited models
-    const modelCandidates = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'gemini-2.5-flash-lite',
+    return this.generateGeminiTextForModel(
+      prompt,
+      apiKey,
+      apiBaseUrl,
       model,
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
-    ].filter((candidate, index, arr) => candidate && arr.indexOf(candidate) === index);
-
-    let lastError: Error | null = null;
-
-    for (const candidateModel of modelCandidates) {
-      try {
-        return await this.generateGeminiTextForModel(prompt, apiKey, apiBaseUrl, candidateModel, maxTokens);
-      } catch (error) {
-        const details = error instanceof Error ? error.message : String(error);
-        console.warn(
-          `[AnalyticsDataMart] Gemini model ${candidateModel} failed, trying next fallback model.`,
-          details,
-        );
-
-        if (
-          error instanceof HttpException &&
-          error.getStatus() === HttpStatus.TOO_MANY_REQUESTS
-        ) {
-          lastError = error;
-          continue;
-        }
-
-        if (
-          error instanceof ServiceUnavailableException &&
-          details.includes('HTTP 404')
-        ) {
-          lastError = error;
-          continue;
-        }
-
-        throw error;
-      }
-    }
-
-    if (lastError) {
-      throw lastError;
-    }
-
-    throw new ServiceUnavailableException(
-      'Gemini API failed: no available model succeeded. Please verify your API key and account quota.',
+      maxTokens,
     );
   }
 
@@ -89,8 +47,7 @@ export class GeminiAiService {
     model: string,
     maxTokens = 350,
   ): Promise<string> {
-    const contentRequestBody = JSON.stringify({
-      model: `models/${model}`,
+    const body = JSON.stringify({
       contents: [
         {
           role: 'user',
@@ -105,163 +62,42 @@ export class GeminiAiService {
       },
     });
 
-    const textRequestBody = JSON.stringify({
-      model: `models/${model}`,
-      prompt: { text: prompt },
-      temperature: 0.2,
-      maxOutputTokens: maxTokens,
-    });
-
-    const requestOptions = {
+    const endpoint = `${apiBaseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'x-goog-api-key': apiKey,
         'Content-Type': 'application/json',
       },
+      body,
       signal: AbortSignal.timeout(120_000),
-    } as const;
-
-    const requests = [
-      {
-        endpoint: `${apiBaseUrl}/models/${encodeURIComponent(model)}:generateContent`,
-        body: contentRequestBody,
-      },
-      {
-        endpoint: `${apiBaseUrl}/models/${encodeURIComponent(model)}:generateText`,
-        body: textRequestBody,
-      },
-    ];
-
-    type GeminiAttempt = {
-      endpoint: string;
-      status: number;
-      body: string;
-      payload: any;
-    };
-
-    const errors: string[] = [];
-    let successfulResponse: GeminiAttempt | null = null;
-    let lastErrorResponse: GeminiAttempt | null = null;
-    let preservedQuotaErrorResponse: GeminiAttempt | null = null;
-    let allowFallback = true;
-
-    const attemptRequest = async (request: { endpoint: string; body: string }) => {
-      const response = await fetch(request.endpoint, { ...requestOptions, body: request.body });
-      const responseText = await response.text();
-
-      let parsed: any = null;
-      try {
-        parsed = JSON.parse(responseText);
-      } catch {
-        parsed = null;
-      }
-
-      if (response.ok) {
-        successfulResponse = {
-          endpoint: request.endpoint,
-          status: response.status,
-          body: responseText,
-          payload: parsed,
-        };
-        return true;
-      }
-
-      const errorAttempt: GeminiAttempt = {
-        endpoint: request.endpoint,
-        status: response.status,
-        body: responseText,
-        payload: parsed,
-      };
-
-      errors.push(`${request.endpoint} returned ${response.status}`);
-      lastErrorResponse = errorAttempt;
-
-      if (response.status === 429 || parsed?.error?.status === 'RESOURCE_EXHAUSTED') {
-        preservedQuotaErrorResponse = errorAttempt;
-        allowFallback = false;
-      }
-
-      if (response.status === 404) {
-        return false;
-      }
-
-      return false;
-    };
-
-    for (const request of requests) {
-      if (await attemptRequest(request)) {
-        break;
-      }
-    }
-
-    if (!successfulResponse && allowFallback && apiBaseUrl.includes('/v1beta')) {
-      const fallbackUrl = apiBaseUrl.replace(/\/v1beta$/, '/v1beta2');
-      for (const request of [
-        {
-          endpoint: `${fallbackUrl}/models/${encodeURIComponent(model)}:generateContent`,
-          body: contentRequestBody,
-        },
-        {
-          endpoint: `${fallbackUrl}/models/${encodeURIComponent(model)}:generateText`,
-          body: textRequestBody,
-        },
-      ]) {
-        if (await attemptRequest(request)) {
-          break;
-        }
-      }
-    }
-
-    if (!successfulResponse && allowFallback && apiBaseUrl.includes('/v1beta2')) {
-      const fallbackUrl = apiBaseUrl.replace(/\/v1beta2$/, '/v1beta');
-      for (const request of [
-        {
-          endpoint: `${fallbackUrl}/models/${encodeURIComponent(model)}:generateContent`,
-          body: contentRequestBody,
-        },
-        {
-          endpoint: `${fallbackUrl}/models/${encodeURIComponent(model)}:generateText`,
-          body: textRequestBody,
-        },
-      ]) {
-        if (await attemptRequest(request)) {
-          break;
-        }
-      }
-    }
-
-    if (!successfulResponse) {
-      const errorResponse: GeminiAttempt | null = preservedQuotaErrorResponse ?? lastErrorResponse;
-      if (errorResponse !== null) {
-        const resolvedErrorResponse = errorResponse as GeminiAttempt;
-        const rawErrorMessage = resolvedErrorResponse.payload?.error?.message ?? resolvedErrorResponse.body;
-        const errorMessage = rawErrorMessage?.toString().trim() ||
-          `HTTP ${resolvedErrorResponse.status} at ${resolvedErrorResponse.endpoint} returned no details`;
-        if (
-          resolvedErrorResponse.status === 429 ||
-          resolvedErrorResponse.payload?.error?.status === 'RESOURCE_EXHAUSTED'
-        ) {
-          throw new HttpException(
-            `Gemini quota exceeded: ${errorMessage}`,
-            HttpStatus.TOO_MANY_REQUESTS,
-          );
-        }
-
+    });
+    const responseText = await response.text();
+    let payload: any = null;
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      if (!response.ok) {
         throw new ServiceUnavailableException(
-          `Gemini API failed: ${errorMessage}`,
+          `Gemini API returned HTTP ${response.status} for model ${model}.`,
         );
       }
-
+    }
+    if (!response.ok) {
+      const errorMessage = payload?.error?.message ?? response.statusText;
+      if (response.status === HttpStatus.TOO_MANY_REQUESTS) {
+        throw new HttpException(
+          `Gemini quota exceeded: ${errorMessage}`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
       throw new ServiceUnavailableException(
-        `Gemini API was unreachable. Check GEMINI_API_URL and network connectivity. Tried endpoints: ${errors.join(', ')}`,
+        `Gemini API returned HTTP ${response.status} for model ${model}: ${errorMessage}`,
       );
     }
-
-    const successful = successfulResponse as GeminiAttempt;
-    const payload = successful.payload;
     if (!payload) {
       throw new ServiceUnavailableException(
-        `Gemini API returned non-JSON response (${successful.status}).`,
+        `Gemini API returned non-JSON response (${response.status}).`,
       );
     }
 
