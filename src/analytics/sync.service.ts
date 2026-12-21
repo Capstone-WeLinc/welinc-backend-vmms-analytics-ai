@@ -325,10 +325,10 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
     if (dbPoolLimit() > 1) this.setupListenNotify(connectionString);
 
     const catchupSeconds = Number(
-      process.env['EMBEDDING_CATCHUP_INTERVAL_SECONDS'] ?? 3600,
+      process.env['EMBEDDING_CATCHUP_INTERVAL_SECONDS'] ?? 60,
     );
     const embeddingIntervalMs =
-      (Number.isFinite(catchupSeconds) && catchupSeconds > 0 ? catchupSeconds : 3600) *
+      (Number.isFinite(catchupSeconds) && catchupSeconds > 0 ? catchupSeconds : 60) *
       1000;
     void this.runSemanticIndexCatchup();
     this.embeddingTimer = setInterval(() => void this.runSemanticIndexCatchup(), embeddingIntervalMs);
@@ -1421,8 +1421,7 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
           throw error;
         }
 
-        // Reset cached DuckDB connection in AnalyticsService
-        this.analyticsService.resetConnection();
+        // The AI queue shares this DuckDB connection and may still be writing a saved insight.
 
         const durationMs = Date.now() - startTime;
         const msg = `Synced ${vehicles.length} vehicles and ${schedules.length} schedules to DuckDB in ${durationMs}ms.`;
