@@ -41,7 +41,7 @@ export async function generateEmbeddings(
         outputDimensionality: EMBEDDING_DIMENSIONS,
       })),
     }),
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(30_000),
   });
   const responseBody = await response.text();
   let payload: GeminiEmbeddingsResponse;

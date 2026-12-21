@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
   embeddingContentHash,
@@ -13,8 +13,10 @@ const SOURCE_TYPES = {
   template: 'CHECKLIST_TEMPLATE',
 } as const;
 
-const CATCHUP_LIMIT = 50;
+const CATCHUP_LIMIT = 10;
 const SEARCH_SIMILARITY_FLOOR = 0.35;
+const QUERY_EMBEDDING_CACHE_TTL_MS = 15 * 60 * 1000;
+const QUERY_EMBEDDING_CACHE_LIMIT = 250;
 
 type SearchSource = {
   id: string;
@@ -35,6 +37,14 @@ export class SemanticIndexService {
   private readonly logger = new Logger(SemanticIndexService.name);
   private prisma: PrismaClient | null = null;
   private catchupInFlight: Promise<number> | null = null;
+  private readonly queryEmbeddingCache = new Map<
+    string,
+    { vector: number[]; expiresAt: number }
+  >();
+  private readonly queryEmbeddingsInFlight = new Map<string, Promise<number[] | null>>();
+  private embeddingFailures = 0;
+  private embeddingCoolingUntil = 0;
+  private embeddingRequestInFlight = false;
 
   setPrismaClient(prisma: PrismaClient): void {
     this.prisma = prisma;
@@ -44,6 +54,74 @@ export class SemanticIndexService {
     const explicitlyDisabled =
       process.env['SEMANTIC_INDEX_ENABLED']?.trim().toLowerCase() === 'false';
     return !explicitlyDisabled && Boolean(process.env['GEMINI_API_KEY']?.trim());
+  }
+
+  private async requestEmbeddings(
+    inputs: readonly string[],
+    taskType: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY',
+  ): Promise<number[][] | null> {
+    if (Date.now() < this.embeddingCoolingUntil || this.embeddingRequestInFlight) {
+      return null;
+    }
+
+    this.embeddingRequestInFlight = true;
+    try {
+      const vectors = await generateEmbeddings(inputs, taskType);
+      this.embeddingFailures = 0;
+      this.embeddingCoolingUntil = 0;
+      return vectors;
+    } catch (error) {
+      this.embeddingFailures = Math.min(this.embeddingFailures + 1, 10);
+      const message = error instanceof Error ? error.message : String(error);
+      const quotaFailure = /\b429\b|quota|RESOURCE_EXHAUSTED/i.test(message);
+      const baseDelay = quotaFailure ? 6 * 60 * 60 * 1000 : 30 * 60 * 1000;
+      const maximumDelay = quotaFailure ? 24 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
+      const delay = Math.min(
+        maximumDelay,
+        baseDelay * 2 ** Math.min(this.embeddingFailures - 1, 5),
+      );
+      this.embeddingCoolingUntil = Date.now() + delay;
+      throw error;
+    } finally {
+      this.embeddingRequestInFlight = false;
+    }
+  }
+
+  private async queryEmbedding(query: string): Promise<number[] | null> {
+    const key = createHash('sha256')
+      .update(`${embeddingModel()}\0${query.trim().toLowerCase()}`)
+      .digest('hex');
+    const now = Date.now();
+    const cached = this.queryEmbeddingCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      this.queryEmbeddingCache.delete(key);
+      this.queryEmbeddingCache.set(key, cached);
+      return cached.vector;
+    }
+    if (cached) this.queryEmbeddingCache.delete(key);
+
+    const pending = this.queryEmbeddingsInFlight.get(key);
+    if (pending) return pending;
+
+    const request = this.requestEmbeddings([query], 'RETRIEVAL_QUERY')
+      .then((vectors) => {
+        const vector = vectors?.[0] ?? null;
+        if (vector) {
+          this.queryEmbeddingCache.set(key, {
+            vector,
+            expiresAt: Date.now() + QUERY_EMBEDDING_CACHE_TTL_MS,
+          });
+          while (this.queryEmbeddingCache.size > QUERY_EMBEDDING_CACHE_LIMIT) {
+            const oldest = this.queryEmbeddingCache.keys().next().value;
+            if (!oldest) break;
+            this.queryEmbeddingCache.delete(oldest);
+          }
+        }
+        return vector;
+      })
+      .finally(() => this.queryEmbeddingsInFlight.delete(key));
+    this.queryEmbeddingsInFlight.set(key, request);
+    return request;
   }
 
   private async hasVectorExtension(): Promise<boolean> {
@@ -102,12 +180,13 @@ export class SemanticIndexService {
         return !indexed || indexed.model !== currentModel || indexed.contentHash !== embeddingContentHash(source.content);
       }).slice(0, CATCHUP_LIMIT);
 
-      for (let start = 0; start < stale.length; start += 50) {
-        const batch = stale.slice(start, start + 50);
-        const vectors = await generateEmbeddings(
+      for (let start = 0; start < stale.length; start += CATCHUP_LIMIT) {
+        const batch = stale.slice(start, start + CATCHUP_LIMIT);
+        const vectors = await this.requestEmbeddings(
           batch.map((source) => source.content),
           'RETRIEVAL_DOCUMENT',
         );
+        if (!vectors) return 0;
         for (const [index, source] of batch.entries()) {
           await this.store(tx, source, vectors[index], currentModel);
         }
@@ -205,7 +284,8 @@ export class SemanticIndexService {
     const prisma = this.prisma;
     const normalized = query.trim();
     if (!prisma || !normalized || !this.configured || !(await this.hasVectorExtension())) return [];
-    const [queryVector] = await generateEmbeddings([normalized], 'RETRIEVAL_QUERY');
+    const queryVector = await this.queryEmbedding(normalized);
+    if (!queryVector) return [];
     const vector = vectorLiteral(queryVector, true);
     const take = Math.min(Math.max(limit * 4, 12), 100);
     const [scheduleSources, templateSources] = await Promise.all([

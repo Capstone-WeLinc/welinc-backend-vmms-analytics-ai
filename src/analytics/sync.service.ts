@@ -29,8 +29,8 @@ import { DuckDbDataMartService } from './duckdb-datamart.service';
 import { SemanticIndexService } from './semantic-index.service';
 import { embeddingModel } from './gemini-embeddings';
 
-const SEMANTIC_CATCHUP_BATCH_SIZE = 50;
-const SEMANTIC_CATCHUP_BATCHES_PER_RUN = 4;
+const SEMANTIC_CATCHUP_BATCH_SIZE = 10;
+const SEMANTIC_CATCHUP_BATCHES_PER_RUN = 2;
 
 function dbPoolLimit(): number {
   const value = Number(process.env['DB_POOL_MAX']);
@@ -306,8 +306,12 @@ export class SyncService implements OnModuleInit, OnModuleDestroy {
     // Setup PostgreSQL LISTEN/NOTIFY for real-time updates
     if (dbPoolLimit() > 1) this.setupListenNotify(connectionString);
 
-    const catchupSeconds = Number(process.env['EMBEDDING_CATCHUP_INTERVAL_SECONDS'] ?? 600);
-    const embeddingIntervalMs = (Number.isFinite(catchupSeconds) && catchupSeconds > 0 ? catchupSeconds : 600) * 1000;
+    const catchupSeconds = Number(
+      process.env['EMBEDDING_CATCHUP_INTERVAL_SECONDS'] ?? 3600,
+    );
+    const embeddingIntervalMs =
+      (Number.isFinite(catchupSeconds) && catchupSeconds > 0 ? catchupSeconds : 3600) *
+      1000;
     void this.runSemanticIndexCatchup();
     this.embeddingTimer = setInterval(() => void this.runSemanticIndexCatchup(), embeddingIntervalMs);
   }
