@@ -17,7 +17,42 @@ export function vectorLiteral(embedding: readonly number[], hasVectorExtension =
 
 interface GeminiEmbeddingsResponse {
   embeddings?: Array<{ values?: number[] }>;
-  error?: { code?: number; message?: string; status?: string };
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+    details?: Array<{ retryDelay?: string }>;
+  };
+}
+
+export class GeminiEmbeddingsApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryAfterMs: number | null,
+  ) {
+    super(message);
+    this.name = 'GeminiEmbeddingsApiError';
+  }
+}
+
+function retryDelayMs(response: Response, payload: GeminiEmbeddingsResponse): number | null {
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const milliseconds = Number.isFinite(seconds)
+      ? seconds * 1000
+      : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(milliseconds) && milliseconds > 0) return milliseconds;
+  }
+
+  const providerDelay = payload.error?.details?.find((detail) => detail.retryDelay)?.retryDelay;
+  const match = providerDelay?.match(/^(\d+(?:\.\d+)?)(ms|s|m|h)$/i);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multiplier = unit === 'ms' ? 1 : unit === 's' ? 1000 : unit === 'm' ? 60_000 : 3_600_000;
+  return amount > 0 ? amount * multiplier : null;
 }
 
 export async function generateEmbeddings(
@@ -50,7 +85,13 @@ export async function generateEmbeddings(
   } catch {
     throw new Error(`Gemini Embeddings API returned a non-JSON response (${response.status}).`);
   }
-  if (!response.ok) throw new Error(`Gemini Embeddings API returned ${response.status}: ${payload.error?.message ?? response.statusText}`);
+  if (!response.ok) {
+    throw new GeminiEmbeddingsApiError(
+      `Gemini Embeddings API returned ${response.status}: ${payload.error?.message ?? response.statusText}`,
+      response.status,
+      retryDelayMs(response, payload),
+    );
+  }
   const vectors = (payload.embeddings ?? []).map((embedding) => embedding.values ?? []);
   if (vectors.length !== inputs.length) throw new Error(`Gemini Embeddings API returned ${vectors.length} vectors for ${inputs.length} inputs.`);
   return vectors.map((vector, index) => {
