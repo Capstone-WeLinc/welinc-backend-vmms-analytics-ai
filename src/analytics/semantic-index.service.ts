@@ -148,14 +148,8 @@ export class SemanticIndexService {
       return 0;
     }
 
-    return prisma.$transaction(async (tx) => {
-      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
-        SELECT pg_try_advisory_xact_lock(hashtextextended('vmms.semantic_index_catchup', 0)) AS locked
-      `;
-      if (!lock?.locked) return 0;
-
-      const sources = await this.loadSources(tx);
-      const existing = await tx.$queryRaw<Array<{
+    const sources = await this.loadSources(prisma);
+    const existing = await prisma.$queryRaw<Array<{
         scheduleId: string | null;
         templateId: string | null;
         sourceType: string;
@@ -165,39 +159,66 @@ export class SemanticIndexService {
         SELECT "scheduleId", "templateId", "sourceType", "model", "content_hash" AS "contentHash"
         FROM public."maintenance_embeddings"
       `;
-      const currentModel = embeddingModel();
-      const bySource = new Map(existing.map((row) => [
-        row.sourceType === SOURCE_TYPES.schedule
-          ? `${row.sourceType}:${row.scheduleId}`
-          : `${row.sourceType}:${row.templateId}`,
-        row,
-      ]));
-      const stale = sources.filter((source) => {
-        const key = source.sourceType === SOURCE_TYPES.schedule
-          ? `${source.sourceType}:${source.scheduleId}`
-          : `${source.sourceType}:${source.templateId}`;
-        const indexed = bySource.get(key);
-        return !indexed || indexed.model !== currentModel || indexed.contentHash !== embeddingContentHash(source.content);
-      }).slice(0, CATCHUP_LIMIT);
+    const currentModel = embeddingModel();
+    const bySource = new Map(existing.map((row) => [
+      row.sourceType === SOURCE_TYPES.schedule
+        ? `${row.sourceType}:${row.scheduleId}`
+        : `${row.sourceType}:${row.templateId}`,
+      row,
+    ]));
+    const stale = sources.filter((source) => {
+      const key = source.sourceType === SOURCE_TYPES.schedule
+        ? `${source.sourceType}:${source.scheduleId}`
+        : `${source.sourceType}:${source.templateId}`;
+      const indexed = bySource.get(key);
+      return !indexed || indexed.model !== currentModel || indexed.contentHash !== embeddingContentHash(source.content);
+    }).slice(0, CATCHUP_LIMIT);
 
-      for (let start = 0; start < stale.length; start += CATCHUP_LIMIT) {
-        const batch = stale.slice(start, start + CATCHUP_LIMIT);
-        const vectors = await this.requestEmbeddings(
-          batch.map((source) => source.content),
-          'RETRIEVAL_DOCUMENT',
-        );
-        if (!vectors) return 0;
+    let stored = 0;
+    for (let start = 0; start < stale.length; start += CATCHUP_LIMIT) {
+      const batch = stale.slice(start, start + CATCHUP_LIMIT);
+      const vectors = await this.requestEmbeddings(
+        batch.map((source) => source.content),
+        'RETRIEVAL_DOCUMENT',
+      );
+      if (!vectors) return stored;
+
+      const batchStored = await prisma.$transaction(async (tx) => {
+        const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
+          SELECT pg_try_advisory_xact_lock(hashtextextended('vmms.semantic_index_catchup', 0)) AS locked
+        `;
+        if (!lock?.locked) return 0;
+
+        const currentSources = await this.loadSources(tx);
+        const currentBySource = new Map(currentSources.map((source) => [this.sourceKey(source), source]));
+        let saved = 0;
         for (const [index, source] of batch.entries()) {
-          await this.store(tx, source, vectors[index], currentModel);
+          const current = currentBySource.get(this.sourceKey(source));
+          if (!current || embeddingContentHash(current.content) !== embeddingContentHash(source.content)) continue;
+          await this.store(tx, current, vectors[index], currentModel);
+          saved += 1;
         }
-      }
+        return saved;
+      }, { timeout: 15_000, maxWait: 5_000 });
+      stored += batchStored;
+    }
 
-      await this.removeOrphanedRows(tx);
-      return stale.length;
-    }, { timeout: 120_000, maxWait: 5_000 });
+    await prisma.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended('vmms.semantic_index_catchup', 0)) AS locked
+      `;
+      if (lock?.locked) await this.removeOrphanedRows(tx);
+    }, { timeout: 15_000, maxWait: 5_000 });
+    return stored;
   }
 
-  private async loadSources(client: Prisma.TransactionClient): Promise<EmbeddingSource[]> {
+  private sourceKey(source: EmbeddingSource): string {
+    return source.sourceType === SOURCE_TYPES.schedule
+      ? `${source.sourceType}:${source.scheduleId}`
+      : `${source.sourceType}:${source.templateId}`;
+  }
+
+  private async loadSources(client: PrismaClient | Prisma.TransactionClient): Promise<EmbeddingSource[]> {
     const [vehicles, schedules, templates] = await Promise.all([
       client.vehicle.findMany({ where: { deletedAt: null }, select: { id: true, plateNumber: true } }),
       client.maintenanceSchedule.findMany({
