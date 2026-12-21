@@ -21,7 +21,7 @@ export class GeminiAiService {
       'https://generativelanguage.googleapis.com/v1beta'
     ).replace(/\/+$/, '');
 
-    const model = (process.env['GEMINI_MODEL']?.trim() || 'gemini-flash-latest').replace(
+    const model = (process.env['GEMINI_MODEL']?.trim() || 'gemini-3.5-flash-lite').replace(
       /^models\//,
       '',
     );

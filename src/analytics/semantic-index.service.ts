@@ -78,8 +78,16 @@ export class SemanticIndexService {
       const retryAfter = error instanceof GeminiEmbeddingsApiError
         ? error.retryAfterMs
         : null;
-      const baseDelay = quotaFailure ? 60_000 : 30 * 60 * 1000;
-      const maximumDelay = quotaFailure ? 24 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000;
+      const providerUnavailable =
+        error instanceof GeminiEmbeddingsApiError && error.status >= 500;
+      const baseDelay = quotaFailure || providerUnavailable
+        ? 60_000
+        : 30 * 60 * 1000;
+      const maximumDelay = quotaFailure
+        ? 24 * 60 * 60 * 1000
+        : providerUnavailable
+          ? 15 * 60 * 1000
+          : 6 * 60 * 60 * 1000;
       const delay = retryAfter ?? Math.min(
         maximumDelay,
         baseDelay * 2 ** Math.min(this.embeddingFailures - 1, 10),

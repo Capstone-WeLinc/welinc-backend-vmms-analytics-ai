@@ -1135,7 +1135,4 @@ Format:
     await this.dataMartService.onModuleDestroy();
   }
 
-  resetConnection(): void {
-    this.dataMartService.resetConnection().catch(() => undefined);
-  }
 }

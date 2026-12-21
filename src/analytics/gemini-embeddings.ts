@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 
 export const EMBEDDING_DIMENSIONS = 1536;
 export type EmbeddingTask = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+const GEMINI_EMBEDDING_2_PREFIX = 'gemini-embedding-2';
 
 export function embeddingModel(): string {
-  return (process.env['EMBEDDING_MODEL']?.trim() || 'gemini-embedding-001').replace(/^models\//, '');
+  return (process.env['EMBEDDING_MODEL']?.trim() || 'gemini-embedding-2').replace(/^models\//, '');
 }
 
 export function embeddingContentHash(content: string): string {
@@ -64,6 +65,7 @@ export async function generateEmbeddings(
   if (!apiKey) throw new Error('GEMINI_API_KEY is required to generate embeddings.');
   const apiBaseUrl = (process.env['GEMINI_API_URL']?.trim() || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const model = embeddingModel();
+  const usesEmbedding2 = model.startsWith(GEMINI_EMBEDDING_2_PREFIX);
   const endpoint = `${apiBaseUrl}/models/${encodeURIComponent(model)}:batchEmbedContents`;
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -71,8 +73,16 @@ export async function generateEmbeddings(
     body: JSON.stringify({
       requests: inputs.map((input) => ({
         model: `models/${model}`,
-        content: { parts: [{ text: input }] },
-        taskType,
+        content: {
+          parts: [{
+            text: usesEmbedding2
+              ? taskType === 'RETRIEVAL_QUERY'
+                ? `task: search result | query: ${input}`
+                : `title: none | text: ${input}`
+              : input,
+          }],
+        },
+        ...(!usesEmbedding2 ? { taskType } : {}),
         outputDimensionality: EMBEDDING_DIMENSIONS,
       })),
     }),
